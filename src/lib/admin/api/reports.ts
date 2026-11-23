@@ -62,7 +62,7 @@ export const reportRoutes: Route[] = [
       if (!projectId) throw new HttpError(400, "프로젝트를 고르세요.");
       if (body.week_start !== undefined && !validDate(body.week_start)) throw new HttpError(400, "주 시작일 형식이 올바르지 않습니다.");
       const week = body.week_start ? mondayOf(String(body.week_start)) : lastWeekStart(seoulDate());
-      const result = await generateReport(projectId, week, { force: true });
+      const result = await generateReport(projectId, week, { force: true, engine: body.engine === "gemini" ? "gemini" : "local" });
       return json(result);
     },
   },

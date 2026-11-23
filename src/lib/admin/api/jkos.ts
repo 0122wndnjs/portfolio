@@ -3,6 +3,8 @@ import { db } from "@/lib/admin/db";
 import { HttpError, json } from "@/lib/admin/http";
 import { docText, meetingNotes } from "@/lib/admin/google";
 import { gh } from "@/lib/admin/weekly-report/github";
+import { SYSTEM, prompt } from "@/lib/admin/weekly-report/ai";
+import { claimLocalReports, finishLocalReport } from "@/lib/admin/weekly-report/generate";
 import { getSetting, setSetting } from "@/lib/admin/settings";
 import { addDays, seoulDate } from "@/lib/admin/validation";
 import { now, type Route } from "./common";
@@ -72,6 +74,26 @@ export const jkosRoutes: Route[] = [
       if (!row) throw new HttpError(404, "처리 중인 명령이 아닙니다.");
       await say(ok ? text : `✗ ${text}`);
       return json({ ok: true });
+    },
+  },
+  {
+    // 맥이 구독 Claude로 쓸 주간 보고서를 가져간다. 프롬프트는 서버가 만든다.
+    method: "GET",
+    path: "jkos/reports",
+    async handler() {
+      const rows = await claimLocalReports();
+      return json({ reports: rows.map((r) => ({ id: r.id, name: r.name, system: SYSTEM, prompt: prompt(JSON.parse(r.content)) })) });
+    },
+  },
+  {
+    method: "POST",
+    path: "jkos/reports/:id",
+    async handler({ params, body }) {
+      const done = await finishLocalReport(params.id, body.ok !== false, String(body.text ?? "").slice(0, 100_000));
+      if (done === null) throw new HttpError(404, "작성 대기 중인 보고서가 아닙니다.");
+      const base = process.env.ADMIN_ORIGIN?.replace(/\/$/, "") || "";
+      await say(done ? `📝 주간 보고서 검토 대기 · ${String(body.name ?? "")}${base ? `\n${base}/admin/reports` : ""}` : `✗ 주간 보고서 작성 실패 · ${String(body.name ?? "")}`);
+      return json({ ok: done });
     },
   },
   {

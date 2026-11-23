@@ -77,7 +77,7 @@ export default function ReportsPage() {
           {reports.map((r) => (
             <li key={r.id}>
               <Link href={`/admin/reports/${r.id}`}>{r.name}</Link>
-              <span className={`reports-status s-${r.status}`}>{STATUS[r.status] ?? r.status}</span>
+              <span className={`reports-status s-${r.status}`}>{r.status === "generating" && r.error?.startsWith("local") ? "맥에서 작성 중" : STATUS[r.status] ?? r.status}</span>
               {r.error && <small title={r.error}>{r.error.slice(0, 80)}</small>}
             </li>
           ))}

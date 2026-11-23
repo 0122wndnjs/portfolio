@@ -17,7 +17,7 @@ export type AiOutput = { summary: string; prev: WorkRow[]; current: WorkRow[]; a
 
 const MODEL = process.env.WEEKLY_REPORT_MODEL || "gemini-3.8-flash";
 
-const SYSTEM = `너는 외주 개발자의 고객용 "주간 개발 진행 보고서"를 쓰는 작성자다.
+export const SYSTEM = `너는 외주 개발자의 고객용 "주간 개발 진행 보고서"를 쓰는 작성자다.
 규칙:
 - 독자는 병원·고객사 담당자다. 기술 용어·파일 경로·함수명은 쓰지 말고 무엇이 어떻게 바뀌었는지 화면·기능 기준으로 구체적으로 쓴다. (예: "예약 폼에서 같은 번호로 하루 3회 넘게 신청하면 차단")
 - 관리자 주소(/admin/...)처럼 고객이 실제로 쓰는 주소는 써도 된다.
@@ -30,7 +30,7 @@ const SYSTEM = `너는 외주 개발자의 고객용 "주간 개발 진행 보�
 - 출력은 JSON 하나만. 코드블록·설명 없이.
 스키마: {"summary":string,"prev":[{"area","content","status"}],"current":[{"area","content","status","refs":[string]}],"achievement":string,"issues":[{"item","content","plan"}],"next":[{"area","content","note"}]}`;
 
-function prompt(i: AiInput) {
+export function prompt(i: AiInput) {
   const repo = i.repo
     ? [
         `## 레포 변경 (${i.range})${i.repo.truncated ? " — 일부 생략됨" : ""}`,
@@ -49,7 +49,7 @@ function prompt(i: AiInput) {
   ].join("\n");
 }
 
-function parseJson(text: string): AiOutput {
+export function parseJson(text: string): AiOutput {
   const s = text.indexOf("{"), e = text.lastIndexOf("}");
   if (s < 0 || e < s) throw new Error("AI 응답에서 JSON을 찾지 못했습니다.");
   const o = JSON.parse(text.slice(s, e + 1));

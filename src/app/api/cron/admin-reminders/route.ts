@@ -13,6 +13,7 @@ import { getPreferences, getSetting, sendTelegram } from "@/lib/admin/settings";
 import { addDays, seoulDate, seoulTime } from "@/lib/admin/validation";
 import { buildWeeklyReport } from "@/lib/admin/weekly";
 import { loadWeekly } from "@/lib/admin/weekly-data";
+import { fallbackStaleLocal } from "@/lib/admin/weekly-report/generate";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -30,6 +31,7 @@ function authorized(request: Request) {
 }
 
 async function run(forceDigest: boolean) {
+  await fallbackStaleLocal().catch(() => {});
   const chatId = await getSetting("telegram_chat_id");
   if (!chatId || !process.env.TELEGRAM_BOT_TOKEN)
     return NextResponse.json({ sent: 0, skipped: "telegram not connected" });
