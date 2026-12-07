@@ -22,8 +22,8 @@ export async function POST(request: Request) {
     const m = cb.data?.match(/^ap:([A-Za-z0-9]{6,40}):(y|n)$/);
     if (owner && m && String(cb.message?.chat?.id) === owner) {
       const summary = await decideApproval(m[1], m[2] === "y");
-      await telegram("answerCallbackQuery", { callback_query_id: cb.id, text: summary ? (m[2] === "y" ? "승인했어요" : "거절했어요") : "이미 처리됐거나 만료됐어요" });
-      if (summary && cb.message?.message_id)
+      await telegram("answerCallbackQuery", { callback_query_id: cb.id, text: summary !== null ? (m[2] === "y" ? "승인했어요" : "거절했어요") : "이미 처리됐거나 만료됐어요" });
+      if (summary !== null && cb.message?.message_id)
         await telegram("editMessageText", { chat_id: owner, message_id: cb.message.message_id, text: `${m[2] === "y" ? "✓ 승인" : "✗ 거절"} · ${summary}` });
     }
     return NextResponse.json({ ok: true });

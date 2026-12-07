@@ -15,6 +15,7 @@ import {
   FiGrid,
   FiLogOut,
   FiMenu,
+  FiMessageCircle,
   FiMic,
   FiMoon,
   FiFileText,
@@ -37,6 +38,7 @@ const links = [
   { href: "/admin/tasks", label: "작업", icon: FiCheckSquare },
   { href: "/admin/meetings", label: "일정", icon: FiCalendar },
   { href: "/admin/money", label: "정산", icon: FiCreditCard },
+  { href: "/admin/jk", label: "J.K", icon: FiMessageCircle },
 ];
 
 const MONEY_PATHS = ["/admin/money", "/admin/quotes", "/admin/payments"];
@@ -146,6 +148,7 @@ export default function AdminShell({ children }: { children: ReactNode }) {
     { href: "/admin/tasks", label: "작업", icon: FiCheckSquare },
     { href: "/admin/meetings", label: "일정", icon: FiCalendar },
     { href: "/admin/money", label: "정산", icon: FiCreditCard },
+    { href: "/admin/jk", label: "J.K", icon: FiMessageCircle },
   ];
   async function logout() {
     await fetch("/api/admin/auth/logout", { method: "POST" });

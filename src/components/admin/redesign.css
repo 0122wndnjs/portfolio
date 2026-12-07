@@ -110,7 +110,7 @@ a.rd-stat:hover { border-color: var(--workspace-accent); }
 .rd-cmdk-trigger kbd { font: inherit; font-size: 11px; padding: 1px 6px; border: 1px solid var(--workspace-border); border-radius: 4px; }
 
 /* Mobile bottom tabs */
-.rd-tabbar { position: fixed; inset: auto 0 0 0; z-index: 25; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); height: calc(64px + env(safe-area-inset-bottom)); padding-bottom: env(safe-area-inset-bottom); border-top: 1px solid var(--workspace-border); background: var(--workspace-sidebar); }
+.rd-tabbar { position: fixed; inset: auto 0 0 0; z-index: 25; display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); height: calc(64px + env(safe-area-inset-bottom)); padding-bottom: env(safe-area-inset-bottom); border-top: 1px solid var(--workspace-border); background: var(--workspace-sidebar); }
 .rd-tabbar a, .rd-tabbar button { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; border: 0; background: none; font-size: 11px; color: var(--workspace-muted); cursor: pointer; }
 .rd-tabbar [aria-current="page"] { color: var(--workspace-accent-strong); font-weight: 600; }
 @media (min-width: 1024px) { .rd-tabbar { display: none; } }
@@ -473,3 +473,24 @@ textarea.rd-field { padding: 12px; line-height: 1.6; }
 .admin-workspace .meeting-google-hint a { text-decoration: underline; }
 .admin-workspace .meeting-google-error { color: #c2410c; }
 .admin-workspace .meeting-editor-footer .meeting-delete { margin-right: auto; color: #c2410c; }
+
+/* J.K chat (mobile first). Text is rendered as React text; pre-wrap keeps line breaks. */
+.jk-chat { display: flex; flex-direction: column; gap: 10px; height: calc(100dvh - 100px - env(safe-area-inset-bottom)); }
+@media (min-width: 1024px) { .jk-chat { height: calc(100dvh - 12px); max-width: 760px; } }
+.jk-approvals { flex: none; display: flex; flex-direction: column; gap: 8px; max-height: 38%; overflow-y: auto; overscroll-behavior: contain; }
+.jk-approval { flex: none; display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; border: 1px solid var(--rd-warn); border-radius: 12px; background: var(--workspace-surface); color: var(--workspace-text); font-size: 14px; }
+.jk-approval p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.jk-approval b { color: var(--rd-warn); }
+.jk-approval div { display: flex; gap: 8px; }
+.jk-approval .rd-btn { flex: 1; justify-content: center; }
+.jk-flash { margin: 0; font-size: 13px; color: var(--workspace-muted); }
+.jk-log { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding: 4px 2px; }
+.jk-msg { max-width: 85%; padding: 10px 12px; border-radius: 14px; font-size: 14px; line-height: 1.5; }
+.jk-msg p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.jk-msg small { display: block; margin-top: 4px; font-size: 11px; opacity: .7; }
+.jk-msg.is-me { align-self: flex-end; background: var(--workspace-accent); color: #fff; border-bottom-right-radius: 4px; }
+.jk-msg.is-jk { align-self: flex-start; background: var(--workspace-surface); color: var(--workspace-text); border: 1px solid var(--workspace-border); border-bottom-left-radius: 4px; }
+.jk-msg.is-failed { border-color: var(--rd-danger); }
+.jk-input { display: flex; align-items: flex-end; gap: 8px; padding-top: 4px; }
+.jk-input textarea { flex: 1; min-height: 44px; max-height: 140px; resize: none; padding: 11px 12px; border: 1px solid var(--workspace-border); border-radius: 10px; background: var(--workspace-input); color: var(--workspace-text); font: inherit; font-size: 16px; }
+.jk-input .rd-btn { min-height: 44px; }

@@ -10,9 +10,10 @@ import ScheduleView from "@/components/admin/ScheduleView";
 import WorkBoard from "@/components/admin/WorkBoard";
 import WorkspaceTools, { type ToolsTab } from "@/components/admin/WorkspaceTools";
 import ViewSwitch from "@/components/admin/ViewSwitch";
+import JkChat from "@/components/admin/JkChat";
 import { isProjectKind } from "@/lib/admin/project-kinds";
 
-const sections = ["projects", "tasks", "meetings", "money", "quotes", "payments", "settings", "tools"];
+const sections = ["projects", "tasks", "meetings", "money", "quotes", "payments", "settings", "tools", "jk"];
 
 type Query = { new?: string; project?: string; kind?: string; meeting?: string; quote?: string; view?: string; tab?: string };
 
@@ -34,6 +35,7 @@ export default async function AdminSection({
 }) {
   const [{ section }, query] = await Promise.all([params, searchParams]);
   if (!sections.includes(section)) notFound();
+  if (section === "jk") return <JkChat />;
   if (section === "tools") {
     const tab: ToolsTab = query.tab === "search" || query.tab === "trash" || query.tab === "export" ? query.tab : "report";
     return (

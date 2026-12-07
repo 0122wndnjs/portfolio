@@ -7,7 +7,9 @@ import { SYSTEM, prompt } from "@/lib/admin/weekly-report/ai";
 import { claimLocalReports, finishLocalReport } from "@/lib/admin/weekly-report/generate";
 import { getSetting, setSetting } from "@/lib/admin/settings";
 import { addDays, seoulDate } from "@/lib/admin/validation";
-import { now, type Route } from "./common";
+import { currentAuth } from "@/lib/admin/auth";
+import { push, pushPublicKey } from "@/lib/admin/push";
+import { newId, now, type Route } from "./common";
 
 const COMMAND_TTL_MS = 60 * 60_000;
 const APPROVAL_TTL_MS = 30 * 60_000;
@@ -24,17 +26,18 @@ export async function telegram(method: string, payload: Record<string, unknown>)
   }).catch(() => null);
 }
 
-async function chatId() {
-  const id = await getSetting("telegram_chat_id");
-  if (!id) throw new HttpError(409, "텔레그램 봇을 먼저 연결하세요.");
-  return id;
-}
-
+/** 내게 알린다: 관리자 모바일 웹 푸시 + (연결돼 있으면) 텔레그램. */
 async function say(text: string, extra: Record<string, unknown> = {}) {
+  await push("J.K", text);
   const chat = await getSetting("telegram_chat_id");
   if (!chat) return;
   for (let i = 0; i < text.length || i === 0; i += 3900)
     await telegram("sendMessage", { chat_id: chat, text: text.slice(i, i + 3900) || "(빈 응답)", disable_web_page_preview: true, ...(i === 0 ? extra : {}) });
+}
+
+/** 상태를 바꾸는 "가져가기" 라우트는 맥 기기 토큰만. 브라우저 세션이 부르면 명령이 running 으로 묶인다. */
+function deviceOnly() {
+  if (currentAuth()?.kind !== "device") throw new HttpError(403, "JKOS 맥 앱 전용입니다.", "device_only");
 }
 
 /** 오래된 대기 명령·승인을 만료 처리한다. */
@@ -52,6 +55,7 @@ export const jkosRoutes: Route[] = [
     method: "GET",
     path: "jkos/commands",
     async handler() {
+      deviceOnly();
       await expireOld();
       await pullMeetingNotes().catch(() => {}); await pullCommits().catch(() => {});
       const commands = await db
@@ -81,6 +85,7 @@ export const jkosRoutes: Route[] = [
     method: "GET",
     path: "jkos/reports",
     async handler() {
+      deviceOnly();
       const rows = await claimLocalReports();
       return json({ reports: rows.map((r) => ({ id: r.id, name: r.name, system: SYSTEM, prompt: prompt(JSON.parse(r.content)) })) });
     },
@@ -106,11 +111,15 @@ export const jkosRoutes: Route[] = [
       const summary = String(body.summary ?? "").slice(0, 300);
       const commandId = body.command_id ? String(body.command_id) : null;
       await db.prepare("INSERT INTO jkos_approvals(id,command_id,summary,status,created_at) VALUES(?,?,?,'pending',?) ON CONFLICT(id) DO NOTHING").run(id, commandId, summary, now());
-      await telegram("sendMessage", {
-        chat_id: await chatId(),
-        text: `확인 필요 · ${summary}\n(30분 안에 눌러 주세요)`,
-        reply_markup: { inline_keyboard: [[{ text: "승인", callback_data: `ap:${id}:y` }, { text: "거절", callback_data: `ap:${id}:n` }]] },
-      });
+      // 모바일 J.K 탭에서 승인할 수 있으니 텔레그램 연결은 없어도 된다.
+      await push("확인 필요", `${summary} (30분 안에 승인)`);
+      const chat = await getSetting("telegram_chat_id");
+      if (chat)
+        await telegram("sendMessage", {
+          chat_id: chat,
+          text: `확인 필요 · ${summary}\n(30분 안에 눌러 주세요)`,
+          reply_markup: { inline_keyboard: [[{ text: "승인", callback_data: `ap:${id}:y` }, { text: "거절", callback_data: `ap:${id}:n` }]] },
+        });
       return json({ ok: true });
     },
   },
@@ -121,6 +130,8 @@ export const jkosRoutes: Route[] = [
     async handler({ body }) {
       const text = String(body.text ?? "").slice(0, 1000);
       if (!text) throw new HttpError(400, "내용이 없습니다.");
+      // 웹 J.K 탭 피드용. 저장이 실패해도 텔레그램 알림은 보낸다.
+      await db.prepare("INSERT INTO jkos_feed(id,text,created_at) VALUES(?,?,?)").run(newId(), text, now()).catch(() => {});
       await say(text);
       return json({ ok: true });
     },
@@ -130,6 +141,7 @@ export const jkosRoutes: Route[] = [
     method: "GET",
     path: "jkos/approvals",
     async handler() {
+      deviceOnly();
       await expireOld();
       const approvals = await db
         .prepare("UPDATE jkos_approvals SET consumed_at=? WHERE consumed_at IS NULL AND status IN ('approved','rejected','expired') RETURNING id,status")
@@ -137,13 +149,84 @@ export const jkosRoutes: Route[] = [
       return json({ approvals });
     },
   },
+  {
+    // 웹 J.K 탭: 읽기 전용. 상태를 바꾸지 않는다(가져가기는 맥 전용 라우트에서만).
+    method: "GET",
+    path: "jkos/chat",
+    async handler() {
+      const commands = await db.prepare("SELECT id,text,status,result,created_at,updated_at FROM jkos_commands ORDER BY created_at DESC LIMIT 50").all();
+      // 마이그레이션 전이라 feed 테이블이 없어도 대화는 보이게 한다.
+      const feed = await db.prepare("SELECT id,text,created_at FROM jkos_feed ORDER BY created_at DESC LIMIT 50").all().catch(() => []);
+      const approvals = await db
+        .prepare("SELECT id,summary,created_at FROM jkos_approvals WHERE status='pending' AND created_at>? ORDER BY created_at")
+        .all(ago(APPROVAL_TTL_MS));
+      return json({ commands, feed, approvals });
+    },
+  },
+  {
+    method: "POST",
+    path: "jkos/chat",
+    async handler({ body }) {
+      const text = typeof body.text === "string" ? body.text.trim() : "";
+      if (!text || text.length > 4000) throw new HttpError(400, "1~4,000자로 입력하세요.");
+      return json({ id: await enqueueCommand(text) });
+    },
+  },
+  {
+    // 웹 푸시: 브라우저가 구독할 공개 키.
+    method: "GET",
+    path: "jkos/push",
+    async handler() {
+      return json({ publicKey: pushPublicKey() });
+    },
+  },
+  {
+    // 웹 푸시 구독 저장(같은 기기는 덮어쓴다). 서버가 이 주소로 요청을 보내므로 https 푸시 주소만 받는다.
+    method: "POST",
+    path: "jkos/push",
+    async handler({ body }) {
+      const endpoint = typeof body.endpoint === "string" ? body.endpoint : "";
+      const keys = (body.keys ?? {}) as Record<string, unknown>;
+      const p256dh = typeof keys.p256dh === "string" ? keys.p256dh : "";
+      const auth = typeof keys.auth === "string" ? keys.auth : "";
+      if (!isPushEndpoint(endpoint) || !/^[\w-]{20,200}$/.test(p256dh) || !/^[\w-]{8,100}$/.test(auth))
+        throw new HttpError(400, "알림 구독 정보가 올바르지 않습니다.");
+      if (!pushPublicKey()) throw new HttpError(409, "서버에 알림 키(VAPID)가 설정되지 않았습니다.");
+      await db.prepare("INSERT INTO jkos_push_subs(endpoint,p256dh,auth,created_at) VALUES(?,?,?,?) ON CONFLICT(endpoint) DO UPDATE SET p256dh=excluded.p256dh, auth=excluded.auth").run(endpoint, p256dh, auth, now());
+      return json({ ok: true });
+    },
+  },
+  {
+    method: "POST",
+    path: "jkos/approvals/:id/decide",
+    async handler({ params, body }) {
+      if (typeof body.approve !== "boolean") throw new HttpError(400, "approve 값이 필요합니다.");
+      const summary = await decideApproval(params.id, body.approve);
+      // 빈 summary("")도 성공이다. 바뀐 행이 없을 때(null)만 이미 처리됨.
+      if (summary === null) throw new HttpError(409, "이미 처리됐거나 만료됐어요.", "already_decided");
+      return json({ ok: true, summary });
+    },
+  },
 ];
 
-/** 웹훅: 내 채팅에서 온 일반 메시지를 명령으로 쌓는다. */
+/** 브라우저 푸시 서비스(애플·구글·모질라·MS) 주소만 허용한다. */
+export function isPushEndpoint(value: string) {
+  if (value.length > 1000) return false;
+  try {
+    const u = new URL(value);
+    return u.protocol === "https:" && /(^|\.)(push\.apple\.com|fcm\.googleapis\.com|googleapis\.com|push\.services\.mozilla\.com|notify\.windows\.com)$/.test(u.hostname);
+  } catch {
+    return false;
+  }
+}
+
+/** 웹훅·웹 J.K 탭: 명령을 쌓는다. */
 export async function enqueueCommand(text: string) {
+  const id = crypto.randomUUID().replaceAll("-", "");
   await db.prepare("INSERT INTO jkos_commands(id,text,status,created_at,updated_at) VALUES(?,?,'queued',?,?)").run(
-    crypto.randomUUID().replaceAll("-", ""), text.slice(0, 4000), now(), now(),
+    id, text.slice(0, 4000), now(), now(),
   );
+  return id;
 }
 
 /** 웹훅: 승인 버튼. 30분 안의 대기 건만 바꾼다. */
