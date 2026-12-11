@@ -19,6 +19,9 @@ function keyBytes(base64url: string) {
   return Uint8Array.from(raw, (c) => c.charCodeAt(0));
 }
 
+/** J.K 답의 **굵게** 만 살린다(텍스트로 그리므로 HTML 은 들어가지 않는다). */
+const rich = (text: string) => text.split(/\*\*(.+?)\*\*/g).map((part, i) => (i % 2 ? <strong key={i}>{part}</strong> : part));
+
 const time = (iso: string) => new Date(iso).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Seoul" });
 
 export default function JkChat() {
@@ -201,7 +204,7 @@ export default function JkChat() {
         {chat && !count && <p className="rd-empty">J.K에게 할 일을 말해 보세요. 맥의 JKOS가 처리해요.</p>}
         {items.map((item) => (
           <div key={item.key} className={`jk-msg ${item.kind === "me" ? "is-me" : "is-jk"} ${item.kind === "reply" && item.status === "failed" ? "is-failed" : ""}`}>
-            <p>{item.text}</p>
+            <p>{item.kind === "me" ? item.text : rich(item.text)}</p>
             <small>
               {item.kind === "me" ? `${STATUS[item.status] ?? item.status} · ${time(item.at)}` : item.kind === "feed" ? `알림 · ${time(item.at)}` : `J.K · ${time(item.at)}`}
             </small>
@@ -236,7 +239,8 @@ export default function JkChat() {
             }
           }}
         />
-        <button type="submit" className="rd-btn is-primary" disabled={!text.trim()} aria-label="보내기">
+        {/* 누를 때 입력칸 포커스를 뺏지 않는다: 키보드가 닫히며 하단 탭이 다시 나타나 버튼이 밀리는 걸 막는다. */}
+        <button type="submit" className="rd-btn is-primary" disabled={!text.trim()} aria-label="보내기" onMouseDown={(e) => e.preventDefault()}>
           <FiSend aria-hidden="true" />
         </button>
       </form>

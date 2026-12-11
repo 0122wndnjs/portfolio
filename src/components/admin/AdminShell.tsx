@@ -10,6 +10,8 @@ import {
   FiCalendar,
   FiCheckSquare,
   FiCreditCard,
+  FiDollarSign,
+  FiFile,
   FiSearch,
   FiExternalLink,
   FiGrid,
@@ -32,13 +34,27 @@ import "./workspace.css";
 import "./workspace-dark.css";
 import "./redesign.css";
 
-const links = [
-  { href: "/admin", label: "홈", icon: FiGrid },
-  { href: "/admin/projects", label: "프로젝트", icon: FiBriefcase },
-  { href: "/admin/tasks", label: "작업", icon: FiCheckSquare },
-  { href: "/admin/meetings", label: "일정", icon: FiCalendar },
-  { href: "/admin/money", label: "정산", icon: FiCreditCard },
-  { href: "/admin/jk", label: "J.K", icon: FiMessageCircle },
+// 메뉴(데스크톱 사이드바, 모바일 더보기): 대화·오늘을 맨 위에, 나머지는 업무/돈/관리로 묶는다.
+const navGroups = [
+  { label: "", items: [
+    { href: "/admin/jk", label: "J.K", icon: FiMessageCircle },
+    { href: "/admin", label: "오늘", icon: FiGrid },
+  ] },
+  { label: "업무", items: [
+    { href: "/admin/tasks", label: "작업", icon: FiCheckSquare },
+    { href: "/admin/meetings", label: "일정", icon: FiCalendar },
+    { href: "/admin/projects", label: "프로젝트", icon: FiBriefcase },
+  ] },
+  { label: "돈", items: [
+    { href: "/admin/money", label: "정산", icon: FiCreditCard },
+    { href: "/admin/money?tab=quotes", label: "견적서", icon: FiFile },
+    { href: "/admin/money?tab=payments", label: "입금", icon: FiDollarSign },
+  ] },
+  { label: "관리", items: [
+    { href: "/admin/reports", label: "주간 보고서", icon: FiFileText },
+    { href: "/admin/tools", label: "업무 도구", icon: FiTool },
+    { href: "/admin/settings", label: "설정", icon: FiSettings },
+  ] },
 ];
 
 const MONEY_PATHS = ["/admin/money", "/admin/quotes", "/admin/payments"];
@@ -48,12 +64,6 @@ function isActive(pathname: string, href: string) {
   if (href === "/admin/money") return MONEY_PATHS.some((path) => pathname === path || pathname.startsWith(`${path}/`));
   return pathname === href || pathname.startsWith(`${href}/`);
 }
-
-const secondaryLinks = [
-  { href: "/admin/reports", label: "주간 보고서", icon: FiFileText },
-  { href: "/admin/tools", label: "업무 도구", icon: FiTool },
-  { href: "/admin/settings", label: "설정", icon: FiSettings },
-];
 
 type WorkspaceTheme = "dark" | "light";
 const THEME_KEY = "admin-theme";
@@ -132,7 +142,8 @@ export default function AdminShell({ children }: { children: ReactNode }) {
     };
   }, []);
   const commands: Command[] = [
-    ...[...links, ...secondaryLinks].map((link) => ({ id: link.href, label: link.label, hint: "이동", href: link.href })),
+    // 견적서·입금은 아래 명령으로 따로 있다.
+    ...navGroups.flatMap((g) => g.items).filter((link) => !link.href.includes("?")).map((link) => ({ id: link.href, label: link.label, hint: "이동", href: link.href })),
     { id: "board", label: "작업 보드", hint: "보기", href: "/admin/tasks?view=board" },
     { id: "month", label: "월간 일정", hint: "보기", href: "/admin/meetings?view=month" },
     { id: "quotes", label: "견적서", hint: "정산", href: "/admin/money?tab=quotes" },
@@ -143,13 +154,7 @@ export default function AdminShell({ children }: { children: ReactNode }) {
     { id: "backup", label: "백업·내보내기", hint: "도구", href: "/admin/tools?tab=export" },
     ...projects.map((project) => ({ id: `p-${project.id}`, label: project.name, hint: `${project.kind} 프로젝트`, href: `/admin/projects/${project.id}` })),
   ];
-  const tabs = [
-    { href: "/admin", label: "홈", icon: FiGrid },
-    { href: "/admin/tasks", label: "작업", icon: FiCheckSquare },
-    { href: "/admin/meetings", label: "일정", icon: FiCalendar },
-    { href: "/admin/money", label: "정산", icon: FiCreditCard },
-    { href: "/admin/jk", label: "J.K", icon: FiMessageCircle },
-  ];
+  const tabs = navGroups[0].items;
   async function logout() {
     await fetch("/api/admin/auth/logout", { method: "POST" });
     window.location.href = "/admin";
@@ -196,12 +201,11 @@ export default function AdminShell({ children }: { children: ReactNode }) {
           <kbd>⌘K</kbd>
         </button>
         <nav className="space-y-1">
-          {[...links, ...secondaryLinks].map(({ href, label, icon: Icon }) => {
-            const divider = href === secondaryLinks[0].href;
-            const active = isActive(pathname, href);
+          {navGroups.flatMap((group) => group.items.map(({ href, label, icon: Icon }, index) => {
+            const active = !href.includes("?") && isActive(pathname, href);
             return (
               <div key={href}>
-              {divider && <div className="sidebar-nav-divider" aria-hidden="true" />}
+              {group.label && index === 0 && <div className="sidebar-section-label sidebar-nav-group">{group.label}</div>}
               <Link
                 href={href}
                 aria-current={active ? "page" : undefined}
@@ -213,7 +217,7 @@ export default function AdminShell({ children }: { children: ReactNode }) {
               </Link>
               </div>
             );
-          })}
+          }))}
           <a
             href={MEET_HOME_URL}
             target="_blank"

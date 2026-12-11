@@ -7,10 +7,14 @@ import AdminShell from "@/components/admin/AdminShell";
 
 export const dynamic = "force-dynamic";
 
+// 홈 화면 앱 상단 상태바를 어둡게(기본은 밝은 회색).
+export const viewport = { themeColor: "#0f1115" };
+
 export function generateMetadata() {
   return {
     title: "Workspace · Joowon Kim",
     manifest: "/admin-manifest.json",
+    appleWebApp: { capable: true, title: "내 작업실", statusBarStyle: "black" as const },
     robots: { index: false, follow: false, noarchive: true },
   };
 }
