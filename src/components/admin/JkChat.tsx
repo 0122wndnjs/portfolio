@@ -124,6 +124,15 @@ export default function JkChat() {
     }
   }
 
+  async function testPush() {
+    try {
+      const { sent } = await api<{ sent: number }>("/api/admin/jkos/push/test", "POST", {});
+      setFlash(sent ? `${sent}대 기기로 보냈어요. 앱을 닫아 두면 잠시 뒤 알림이 와요.` : "보낼 기기가 없어요. 알림을 다시 켜 주세요.");
+    } catch (e) {
+      setFlash(e instanceof Error ? e.message : "보내지 못했어요.");
+    }
+  }
+
   const items = timeline(chat?.commands ?? [], chat?.feed ?? []);
   const count = items.length + outgoing.length;
   useEffect(() => {
@@ -165,6 +174,11 @@ export default function JkChat() {
         {pushState === "off" && (
           <button type="button" className="rd-btn" onClick={() => void enablePush()}>
             <FiBell aria-hidden="true" /> 알림 켜기
+          </button>
+        )}
+        {pushState === "on" && (
+          <button type="button" className="rd-btn" onClick={() => void testPush()}>
+            <FiBell aria-hidden="true" /> 알림 테스트
           </button>
         )}
       </div>

@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { safeEqual } from "@/lib/admin/auth";
+import { pushMessage } from "@/lib/admin/push";
 import { getSetting, sendTelegram } from "@/lib/admin/settings";
 import { seoulDate } from "@/lib/admin/validation";
 import { generateReport, reportTargets } from "@/lib/admin/weekly-report/generate";
@@ -32,11 +33,12 @@ async function run() {
       failed.push(p.name);
     }
   }
-  const chat = await getSetting("telegram_chat_id");
-  if (chat && process.env.TELEGRAM_BOT_TOKEN && (made.length || queued.length || failed.length || deferred.length)) {
+  if (made.length || queued.length || failed.length || deferred.length) {
+    const chat = process.env.TELEGRAM_BOT_TOKEN ? await getSetting("telegram_chat_id") : "";
     const base = process.env.ADMIN_ORIGIN?.replace(/\/$/, "") || "";
     const lines = [`📝 ${weekLabel(week)} 주간 보고서`, queued.length ? `맥(JKOS)에서 작성 중 ${queued.length}개 · 끝나면 따로 알려요\n${queued.map((n) => `· ${n}`).join("\n")}` : "", made.length ? `검토 대기 ${made.length}개\n${made.map((n) => `· ${n}`).join("\n")}` : "", failed.length ? `실패: ${failed.join(", ")}` : "", deferred.length ? `시간 부족으로 미룸: ${deferred.join(", ")} (작업실에서 다시 만들기)` : ""].filter(Boolean);
-    await sendTelegram(chat, lines.join("\n\n"), /^https:\/\//.test(base) ? { button: { text: "보고서 검토", url: `${base}/admin/reports` } } : {}).catch(() => {});
+    await pushMessage(lines.join("\n\n"), "/admin/reports");
+    if (chat) await sendTelegram(chat, lines.join("\n\n"), /^https:\/\//.test(base) ? { button: { text: "보고서 검토", url: `${base}/admin/reports` } } : {}).catch(() => {});
   }
   return NextResponse.json({ week, made, queued, failed, deferred });
 }

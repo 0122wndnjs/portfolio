@@ -181,6 +181,13 @@ export const jkosRoutes: Route[] = [
     },
   },
   {
+    method: "POST",
+    path: "jkos/push/test",
+    async handler() {
+      return json({ sent: await push("J.K", "테스트 알림이에요. 급한 알림이 이렇게 와요.") });
+    },
+  },
+  {
     // 웹 푸시 구독 저장(같은 기기는 덮어쓴다). 서버가 이 주소로 요청을 보내므로 https 푸시 주소만 받는다.
     method: "POST",
     path: "jkos/push",

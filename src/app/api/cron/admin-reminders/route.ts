@@ -9,6 +9,7 @@ import {
   type ReminderTask,
   buildReminders,
 } from "@/lib/admin/reminders";
+import { pushMessage, pushPublicKey } from "@/lib/admin/push";
 import { getPreferences, getSetting, sendTelegram } from "@/lib/admin/settings";
 import { addDays, seoulDate, seoulTime } from "@/lib/admin/validation";
 import { buildWeeklyReport } from "@/lib/admin/weekly";
@@ -32,9 +33,9 @@ function authorized(request: Request) {
 
 async function run(forceDigest: boolean) {
   await fallbackStaleLocal().catch(() => {});
-  const chatId = await getSetting("telegram_chat_id");
-  if (!chatId || !process.env.TELEGRAM_BOT_TOKEN)
-    return NextResponse.json({ sent: 0, skipped: "telegram not connected" });
+  // 알림은 웹 푸시로, 텔레그램은 연결돼 있을 때만 함께 보낸다.
+  const chatId = process.env.TELEGRAM_BOT_TOKEN ? await getSetting("telegram_chat_id") : "";
+  if (!chatId && !pushPublicKey()) return NextResponse.json({ sent: 0, skipped: "no notification channel" });
   const preferences = await getPreferences();
   if (!preferences.notifications)
     return NextResponse.json({ sent: 0, skipped: "notifications disabled" });
@@ -98,14 +99,14 @@ async function run(forceDigest: boolean) {
     const reclaimed =
       !claimed && (await retryClaim.run(item.text, claimedAt, item.key, staleClaim)).changes === 1;
     if (!claimed && !reclaimed) continue;
-    let ok = false;
-    for (let attempt = 0; attempt < 3; attempt++) {
+    let ok = (await pushMessage(item.text)) > 0;
+    if (chatId) for (let attempt = 0; attempt < 3; attempt++) {
       try {
         const response = await sendTelegram(chatId, item.text, {
           html: true,
           button: adminUrl && /^https:\/\//.test(adminUrl) ? { text: "작업실 열기", url: `${adminUrl}/admin` } : undefined,
         });
-        ok = response.ok;
+        ok ||= response.ok;
         // 4xx(차단·잘못된 채팅 등)는 재시도해도 같은 결과이므로 중단한다.
         if (response.ok || response.status < 500) break;
       } catch {
@@ -120,8 +121,8 @@ async function run(forceDigest: boolean) {
 }
 
 async function runWeekly() {
-  const chatId = await getSetting("telegram_chat_id");
-  if (!chatId || !process.env.TELEGRAM_BOT_TOKEN) return NextResponse.json({ sent: 0, skipped: "telegram not connected" });
+  const chatId = process.env.TELEGRAM_BOT_TOKEN ? await getSetting("telegram_chat_id") : "";
+  if (!chatId && !pushPublicKey()) return NextResponse.json({ sent: 0, skipped: "no notification channel" });
   const preferences = await getPreferences();
   if (!preferences.notifications || !preferences.weeklyReport) return NextResponse.json({ sent: 0, skipped: "weekly disabled" });
   const today = seoulDate();
@@ -133,12 +134,14 @@ async function runWeekly() {
     "INSERT INTO notification_log(id,dedupe_key,message,sent_at,result) VALUES(?,?,?,?, 'sending') ON CONFLICT (dedupe_key) DO NOTHING",
   ).run(randomBytes(16).toString("hex"), key, text, new Date().toISOString())).changes === 1;
   if (!claimed) return NextResponse.json({ sent: 0, skipped: "already sent" });
-  const response = await sendTelegram(chatId, text, {
+  const pushed = (await pushMessage(text)) > 0;
+  const response = chatId ? await sendTelegram(chatId, text, {
     html: true,
     button: adminUrl && /^https:\/\//.test(adminUrl) ? { text: "작업실 열기", url: `${adminUrl}/admin` } : undefined,
-  }).catch(() => null);
-  await db.prepare("UPDATE notification_log SET sent_at=?,result=? WHERE dedupe_key=?").run(new Date().toISOString(), response?.ok ? "sent" : "failed", key);
-  return NextResponse.json({ sent: response?.ok ? 1 : 0 });
+  }).catch(() => null) : null;
+  const ok = pushed || !!response?.ok;
+  await db.prepare("UPDATE notification_log SET sent_at=?,result=? WHERE dedupe_key=?").run(new Date().toISOString(), ok ? "sent" : "failed", key);
+  return NextResponse.json({ sent: ok ? 1 : 0 });
 }
 
 export async function GET(request: Request) {
