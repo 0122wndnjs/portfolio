@@ -7,13 +7,16 @@ vi.mock("@/lib/admin/webauthn", () => ({ relyingParty: async () => ({ rpID: "joo
 const get = vi.fn();
 vi.mock("@/lib/admin/db", () => ({ db: { prepare: () => ({ get, run: vi.fn(), all: vi.fn() }) } }));
 
-type Ctx = { url: URL; params: Record<string, string> };
+type Ctx = { url: URL; params: Record<string, string>; body: Record<string, unknown>; request: Request };
 vi.mock("@/lib/admin/api/routes", () => ({
   adminRoutes: [
     { method: "GET", path: "dashboard", handler: async () => Response.json({ overdue: 2 }) },
     { method: "GET", path: "projects/:id/detail", handler: async ({ params, url }: Ctx) => Response.json({ params, query: url.search }) },
     { method: "GET", path: "tasks", handler: async ({ url }: Ctx) => Response.json(Object.fromEntries(url.searchParams)) },
     { method: "GET", path: "payments", handler: async () => { throw new Error("db down"); } },
+    { method: "PATCH", path: "tasks/:id", handler: async ({ params, body, request }: Ctx) => Response.json({ method: request.method, params, body }) },
+    { method: "POST", path: "projects/:id/tasks", handler: async ({ params, body }: Ctx) => Response.json({ params, body }, { status: 201 }) },
+    { method: "DELETE", path: "tasks/:id", handler: async () => Response.json({ deleted: true }) },
   ],
 }));
 
@@ -46,10 +49,11 @@ describe("handleMcp", () => {
     expect(body.result).toMatchObject({ protocolVersion: "2025-11-25", capabilities: { tools: {} }, serverInfo: { name: "jkos" } });
   });
 
-  it("lists eight read-only tools", async () => {
+  it("lists eight read-only tools and two non-destructive write tools", async () => {
     const { result } = await (await rpc("tools/list")).json();
-    expect(result.tools).toHaveLength(8);
-    expect(result.tools.every((t: { annotations: { readOnlyHint: boolean } }) => t.annotations.readOnlyHint)).toBe(true);
+    type T = { name: string; annotations: { readOnlyHint: boolean; destructiveHint?: boolean } };
+    expect(result.tools.filter((t: T) => t.annotations.readOnlyHint)).toHaveLength(8);
+    expect(result.tools.filter((t: T) => !t.annotations.readOnlyHint).map((t: T) => [t.name, t.annotations.destructiveHint])).toEqual([["create_task", false], ["update_task", false]]);
   });
 
   it("accepts notifications without a body and rejects unknown methods", async () => {
@@ -65,6 +69,18 @@ describe("handleMcp", () => {
   it("puts path arguments in the path and the rest in the query", async () => {
     expect(await text(await rpc("tools/call", { name: "get_project", arguments: { project_id: "p1" } }))).toEqual({ params: { id: "p1" }, query: "" });
     expect(await text(await rpc("tools/call", { name: "list_tasks", arguments: { status: "진행 중", due: "" } }))).toEqual({ status: "진행 중" });
+  });
+
+  it("updates a task with only the changed fields, keeping display-only arguments out", async () => {
+    const res = await rpc("tools/call", { name: "update_task", arguments: { task_id: "t1", task_title: "sign-up 페이지", status: "완료", due_date: "", title: undefined } });
+    expect(await text(res)).toEqual({ method: "PATCH", params: { id: "t1" }, body: { status: "완료", due_date: "" } });
+    const empty = (await (await rpc("tools/call", { name: "update_task", arguments: { task_id: "t1", task_title: "x" } })).json()).result;
+    expect(empty.isError).toBe(true);
+  });
+
+  it("creates a task in the given project", async () => {
+    const res = await rpc("tools/call", { name: "create_task", arguments: { project_id: "p1", title: "리뷰 반영", due_date: "2026-12-15" } });
+    expect(await text(res)).toEqual({ params: { id: "p1" }, body: { title: "리뷰 반영", due_date: "2026-12-15" } });
   });
 
   it("reports missing arguments, unknown tools and route failures", async () => {
