@@ -10,9 +10,14 @@ import { addDays, seoulDate } from "@/lib/admin/validation";
 import { currentAuth } from "@/lib/admin/auth";
 import { push, pushPublicKey } from "@/lib/admin/push";
 import { newId, now, type Route } from "./common";
+import type { CodeJob } from "@/lib/admin/jkos-timeline";
 
 const COMMAND_TTL_MS = 60 * 60_000;
 const APPROVAL_TTL_MS = 30 * 60_000;
+/** 코드 작업 PR·머지 카드(id 가 job 으로 시작)는 하루 기다린다. */
+const JOB_APPROVAL_TTL_MS = 24 * 3600_000;
+const FRESH_APPROVAL = "(created_at>? OR (id LIKE 'job%' AND created_at>?))";
+const freshArgs = () => [ago(APPROVAL_TTL_MS), ago(JOB_APPROVAL_TTL_MS)];
 const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
 
 /** 텔레그램 Bot API 호출(실패해도 흐름은 계속). */
@@ -46,7 +51,7 @@ async function expireOld() {
     .prepare("UPDATE jkos_commands SET status='expired', updated_at=? WHERE status='queued' AND created_at<? RETURNING text")
     .all(now(), ago(COMMAND_TTL_MS))) as { text: string }[];
   for (const c of stale) await say(`⌛ 만료됨 (맥이 1시간 안에 받지 못했어요): ${c.text.slice(0, 80)}`);
-  await db.prepare("UPDATE jkos_approvals SET status='expired' WHERE status='pending' AND created_at<?").run(ago(APPROVAL_TTL_MS));
+  await db.prepare(`UPDATE jkos_approvals SET status='expired' WHERE status='pending' AND NOT ${FRESH_APPROVAL}`).run(...freshArgs());
 }
 
 export const jkosRoutes: Route[] = [
@@ -112,12 +117,13 @@ export const jkosRoutes: Route[] = [
       const commandId = body.command_id ? String(body.command_id) : null;
       await db.prepare("INSERT INTO jkos_approvals(id,command_id,summary,status,created_at) VALUES(?,?,?,'pending',?) ON CONFLICT(id) DO NOTHING").run(id, commandId, summary, now());
       // 모바일 J.K 탭에서 승인할 수 있으니 텔레그램 연결은 없어도 된다.
-      await push("확인 필요", `${summary} (30분 안에 승인)`);
+      const within = id.startsWith("job") ? "하루" : "30분";
+      await push("확인 필요", `${summary} (${within} 안에 승인)`);
       const chat = await getSetting("telegram_chat_id");
       if (chat)
         await telegram("sendMessage", {
           chat_id: chat,
-          text: `확인 필요 · ${summary}\n(30분 안에 눌러 주세요)`,
+          text: `확인 필요 · ${summary}\n(${within} 안에 눌러 주세요)`,
           reply_markup: { inline_keyboard: [[{ text: "승인", callback_data: `ap:${id}:y` }, { text: "거절", callback_data: `ap:${id}:n` }]] },
         });
       return json({ ok: true });
@@ -158,9 +164,9 @@ export const jkosRoutes: Route[] = [
       // 마이그레이션 전이라 feed 테이블이 없어도 대화는 보이게 한다.
       const feed = await db.prepare("SELECT id,text,created_at FROM jkos_feed ORDER BY created_at DESC LIMIT 50").all().catch(() => []);
       const approvals = await db
-        .prepare("SELECT id,summary,created_at FROM jkos_approvals WHERE status='pending' AND created_at>? ORDER BY created_at")
-        .all(ago(APPROVAL_TTL_MS));
-      return json({ commands, feed, approvals });
+        .prepare(`SELECT id,summary,created_at FROM jkos_approvals WHERE status='pending' AND ${FRESH_APPROVAL} ORDER BY created_at`)
+        .all(...freshArgs());
+      return json({ commands, feed, approvals, jobs: await codeJobs() });
     },
   },
   {
@@ -170,6 +176,38 @@ export const jkosRoutes: Route[] = [
       const text = typeof body.text === "string" ? body.text.trim() : "";
       if (!text || text.length > 4000) throw new HttpError(400, "1~4,000자로 입력하세요.");
       return json({ id: await enqueueCommand(text) });
+    },
+  },
+  {
+    // 코드 작업 실행기(맥) 상태: J.K 탭·Duet 가 읽는다.
+    method: "GET",
+    path: "jkos/jobs",
+    async handler() {
+      return json({ jobs: await codeJobs() });
+    },
+  },
+  {
+    // Duet(MCP)·J.K 탭: 코드 작업을 맡긴다. 맥이 10초 안에 받아 바로 시작한다(PR·머지는 승인 카드).
+    method: "POST",
+    path: "jkos/jobs",
+    async handler({ body }) {
+      const project = typeof body.project_id === "string" ? body.project_id.trim() : "";
+      const request = typeof body.request === "string" ? body.request.trim() : "";
+      if (!/^[A-Za-z0-9_-]{1,64}$/.test(project)) throw new HttpError(400, "project_id 가 필요합니다.");
+      if (!request || request.length > 3900) throw new HttpError(400, "요청을 1~3,900자로 입력하세요.");
+      const id = await enqueueCommand(`/job ${project} ${request}`);
+      return json({ id, queued: true, note: "맥 JKOS 가 10초 안에 받아 시작해요. 진행은 list_code_jobs 나 J.K 탭에서 볼 수 있어요." });
+    },
+  },
+  {
+    // 맥 앱이 최근 작업 상태를 올린다.
+    method: "POST",
+    path: "jkos/jobs/state",
+    async handler({ body }) {
+      deviceOnly();
+      const jobs = Array.isArray(body.jobs) ? body.jobs.slice(0, 10) : [];
+      await setSetting("jkos_code_jobs", JSON.stringify(jobs).slice(0, 50_000));
+      return json({ ok: true });
     },
   },
   {
@@ -228,6 +266,15 @@ export function isPushEndpoint(value: string) {
 }
 
 /** 웹훅·웹 J.K 탭: 명령을 쌓는다. */
+async function codeJobs(): Promise<CodeJob[]> {
+  try {
+    const jobs = JSON.parse(await getSetting("jkos_code_jobs", "[]"));
+    return Array.isArray(jobs) ? jobs : [];
+  } catch {
+    return [];
+  }
+}
+
 export async function enqueueCommand(text: string) {
   const id = crypto.randomUUID().replaceAll("-", "");
   await db.prepare("INSERT INTO jkos_commands(id,text,status,created_at,updated_at) VALUES(?,?,'queued',?,?)").run(
@@ -239,8 +286,8 @@ export async function enqueueCommand(text: string) {
 /** 웹훅: 승인 버튼. 30분 안의 대기 건만 바꾼다. */
 export async function decideApproval(id: string, approve: boolean) {
   const row = (await db
-    .prepare("UPDATE jkos_approvals SET status=?, decided_at=? WHERE id=? AND status='pending' AND created_at>? RETURNING summary")
-    .get(approve ? "approved" : "rejected", now(), id, ago(APPROVAL_TTL_MS))) as { summary: string } | undefined;
+    .prepare(`UPDATE jkos_approvals SET status=?, decided_at=? WHERE id=? AND status='pending' AND ${FRESH_APPROVAL} RETURNING summary`)
+    .get(approve ? "approved" : "rejected", now(), id, ...freshArgs())) as { summary: string } | undefined;
   return row?.summary ?? null;
 }
 

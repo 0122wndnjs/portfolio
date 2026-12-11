@@ -41,7 +41,7 @@ describe("GET jkos/chat", () => {
   it("is read-only and returns commands, feed and pending approvals", async () => {
     all.mockResolvedValueOnce([{ id: "c1" }]).mockResolvedValueOnce([{ id: "f1" }]).mockResolvedValueOnce([{ id: "a1" }]);
     const res = await asSession(() => route("GET", "jkos/chat").handler(ctx()));
-    expect(await res.json()).toEqual({ commands: [{ id: "c1" }], feed: [{ id: "f1" }], approvals: [{ id: "a1" }] });
+    expect(await res.json()).toEqual({ commands: [{ id: "c1" }], feed: [{ id: "f1" }], approvals: [{ id: "a1" }], jobs: [] });
     expect(queries.every((q) => q.trimStart().startsWith("SELECT"))).toBe(true);
     expect(queries.find((q) => q.includes("jkos_approvals"))).toContain("status='pending'");
   });
@@ -77,7 +77,7 @@ describe("POST jkos/approvals/:id/decide", () => {
     get.mockResolvedValueOnce({ summary: "작업 완료 처리" });
     const res = await route("POST", "jkos/approvals/:id/decide").handler(ctx({ approve: true }, { id: "abc123" }));
     expect(await res.json()).toEqual({ ok: true, summary: "작업 완료 처리" });
-    expect(get).toHaveBeenCalledWith("approved", expect.any(String), "abc123", expect.any(String));
+    expect(get).toHaveBeenCalledWith("approved", expect.any(String), "abc123", expect.any(String), expect.any(String));
     expect(queries.at(-1)).toContain("status='pending'");
   });
 
@@ -165,5 +165,45 @@ describe("POST jkos/approvals", () => {
     const res = await route("POST", "jkos/approvals").handler(ctx({ id: "abc123def", summary: "작업 생성" }));
     expect(res.status).toBe(200);
     expect(run).toHaveBeenCalledWith("abc123def", null, "작업 생성", expect.any(String));
+  });
+});
+
+describe("code job routes", () => {
+  it("job approvals (id job…) stay open for a day, others for 30 minutes", async () => {
+    get.mockResolvedValueOnce({ summary: "PR 올릴까요?" });
+    await route("POST", "jkos/approvals/:id/decide").handler(ctx({ approve: true }, { id: "jobabc" }));
+    const [, , , short, long] = get.mock.calls[0] as string[];
+    const minutesAgo = (iso: string) => (Date.now() - Date.parse(iso)) / 60_000;
+    expect(Math.round(minutesAgo(short))).toBe(30);
+    expect(Math.round(minutesAgo(long))).toBe(24 * 60);
+    expect(queries.at(-1)).toContain("id LIKE 'job%'");
+  });
+
+  it("POST jkos/jobs queues a /job command for the Mac", async () => {
+    const res = await asSession(() => route("POST", "jkos/jobs").handler(ctx({ project_id: "p_1", request: "  린트 고쳐 줘 " })));
+    const { id, queued } = await res.json();
+    expect(queued).toBe(true);
+    expect(run).toHaveBeenCalledWith(id, "/job p_1 린트 고쳐 줘", expect.any(String), expect.any(String));
+  });
+
+  it.each([[{ request: "x" }], [{ project_id: "a b", request: "x" }], [{ project_id: "p", request: " " }], [{ project_id: "p", request: "x".repeat(3901) }]])(
+    "POST jkos/jobs rejects %j", async (body) => {
+      await expect(route("POST", "jkos/jobs").handler(ctx(body))).rejects.toMatchObject({ status: 400 });
+      expect(run).not.toHaveBeenCalled();
+    });
+
+  it("job state upload is Mac-only and capped at 10 jobs", async () => {
+    await expect(asSession(() => route("POST", "jkos/jobs/state").handler(ctx({ jobs: [] })))).rejects.toMatchObject({ status: 403 });
+    const settings = await import("@/lib/admin/settings");
+    const jobs = Array.from({ length: 12 }, (_, i) => ({ id: `j${i}` }));
+    await asDevice(() => route("POST", "jkos/jobs/state").handler(ctx({ jobs })));
+    expect(JSON.parse(vi.mocked(settings.setSetting).mock.calls.at(-1)![1])).toHaveLength(10);
+  });
+
+  it("GET jkos/jobs survives a broken setting", async () => {
+    const settings = await import("@/lib/admin/settings");
+    vi.mocked(settings.getSetting).mockResolvedValueOnce("{oops");
+    const res = await route("GET", "jkos/jobs").handler(ctx());
+    expect(await res.json()).toEqual({ jobs: [] });
   });
 });

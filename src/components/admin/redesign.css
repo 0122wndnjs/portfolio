@@ -492,6 +492,19 @@ html:has(.admin-workspace[data-theme="dark"]) body { background: #0f1115; }
 .jk-approval b { color: var(--rd-warn); }
 .jk-approval div { display: flex; gap: 8px; }
 .jk-approval .rd-btn { flex: 1; justify-content: center; }
+.jk-job { flex: none; display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border: 1px solid var(--workspace-border); border-left: 3px solid var(--workspace-accent); border-radius: 12px; background: var(--workspace-surface); color: var(--workspace-text); font-size: 13px; }
+.jk-job.is-waiting { border-left-color: var(--rd-warn); }
+.jk-job.is-failed { border-left-color: var(--rd-danger); }
+.jk-job.is-stopped, .jk-job.is-done { border-left-color: var(--workspace-border); }
+.jk-job p { margin: 0; overflow-wrap: anywhere; }
+.jk-job ol { display: grid; grid-template-columns: repeat(6, 1fr); gap: 4px; margin: 0; padding: 0; list-style: none; }
+.jk-job li { padding: 3px 0; border-radius: 6px; background: var(--workspace-hover); color: var(--workspace-subtle); font-size: 11px; text-align: center; }
+.jk-job li.is-done { background: color-mix(in srgb, var(--workspace-accent) 18%, transparent); color: var(--workspace-text); }
+.jk-job li.is-now { background: var(--workspace-accent); color: #fff; font-weight: 600; }
+.jk-job.is-waiting li.is-now { background: var(--rd-warn); }
+.jk-job.is-failed li.is-now { background: var(--rd-danger); }
+.jk-job small { color: var(--workspace-muted); overflow-wrap: anywhere; }
+.jk-job a { color: var(--workspace-accent); }
 .jk-flash { margin: 0; font-size: 13px; color: var(--workspace-muted); }
 .jk-log { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding: 4px 2px; }
 .jk-msg { max-width: 85%; padding: 10px 12px; border-radius: 14px; font-size: 14px; line-height: 1.5; }

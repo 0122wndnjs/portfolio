@@ -21,3 +21,25 @@ describe("timeline", () => {
     expect(entries.map((e) => e.key)).toEqual(["c1", "c2"]);
   });
 });
+
+describe("code jobs", () => {
+  const job = (over: Partial<import("../jkos-timeline").CodeJob>) => ({ id: "j", name: "p", title: "t", stage: "plan", state: "running", round: 0, note: "", warn: "", pr: "", updated: 0, ...over });
+
+  it("maps runner stages onto the six phone steps", async () => {
+    const { jobStep } = await import("../jkos-timeline");
+    expect(["setup", "plan", "build", "review", "fix", "test", "ready", "pr", "merged", "??"].map(jobStep)).toEqual([0, 0, 1, 2, 2, 3, 4, 5, 6, 0]);
+  });
+
+  it("keeps running and waiting jobs, drops old finished ones, max three", async () => {
+    const { visibleJobs } = await import("../jkos-timeline");
+    const now = 100_000;
+    const jobs = [
+      job({ id: "a", state: "waiting", updated: 0 }),
+      job({ id: "b", state: "done", updated: now - 13 * 3600 }),
+      job({ id: "c", state: "failed", updated: now - 3600 }),
+      job({ id: "d", state: "running", updated: 0 }),
+      job({ id: "e", state: "running", updated: 0 }),
+    ];
+    expect(visibleJobs(jobs, now).map((j) => j.id)).toEqual(["a", "c", "d"]);
+  });
+});

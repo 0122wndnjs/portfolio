@@ -3,10 +3,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { FiBell, FiSend } from "react-icons/fi";
 import { api, ApiError } from "@/components/admin/api";
-import { timeline, type JkCommand, type JkFeed } from "@/lib/admin/jkos-timeline";
+import { JOB_STEPS, jobStep, timeline, visibleJobs, type CodeJob, type JkCommand, type JkFeed } from "@/lib/admin/jkos-timeline";
 
 type Approval = { id: string; summary: string; created_at: string };
-type Chat = { commands: JkCommand[]; feed: JkFeed[]; approvals: Approval[] };
+type Chat = { commands: JkCommand[]; feed: JkFeed[]; approvals: Approval[]; jobs?: CodeJob[] };
 type Outgoing = { key: string; id?: string; text: string; failed?: boolean; created_at: string };
 
 const STATUS: Record<string, string> = { queued: "대기", running: "처리 중", done: "완료", failed: "실패", expired: "만료" };
@@ -21,6 +21,27 @@ function keyBytes(base64url: string) {
 
 /** J.K 답의 **굵게** 만 살린다(텍스트로 그리므로 HTML 은 들어가지 않는다). */
 const rich = (text: string) => text.split(/\*\*(.+?)\*\*/g).map((part, i) => (i % 2 ? <strong key={i}>{part}</strong> : part));
+
+const JOB_STATE: Record<string, string> = { running: "진행 중", waiting: "승인 대기", stopped: "멈춤", failed: "실패", done: "끝" };
+
+/** 코드 작업 진행 카드: 단계 칩 + 한 줄 상태 + PR 링크. */
+function JobCard({ job }: { job: CodeJob }) {
+  const at = jobStep(job.stage);
+  return (
+    <div className={`jk-job is-${job.state}`}>
+      <p><b>{job.name}</b> · {job.title}</p>
+      <ol aria-label="단계">
+        {JOB_STEPS.map((label, i) => (
+          <li key={label} className={i < at ? "is-done" : i === at ? "is-now" : ""} aria-current={i === at ? "step" : undefined}>{label}</li>
+        ))}
+      </ol>
+      <small>
+        {JOB_STATE[job.state] ?? job.state}{job.round ? ` · 수정 ${job.round}회` : ""} · {job.note}
+        {job.pr && <> · <a href={job.pr} target="_blank" rel="noreferrer">PR 보기</a></>}
+      </small>
+    </div>
+  );
+}
 
 const time = (iso: string) => new Date(iso).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Seoul" });
 
@@ -48,7 +69,8 @@ export default function JkChat() {
       const data = await api<Chat>("/api/admin/jkos/chat");
       if (mine !== gen.current || writing.current) return;
       const ids = new Set(data.commands.map((c) => c.id));
-      setChat(data);
+      // 보일 작업은 받을 때 고른다(렌더 중 Date.now 금지).
+      setChat({ ...data, jobs: visibleJobs(data.jobs ?? [], Date.now() / 1000) });
       setOutgoing((list) => list.filter((o) => !o.id || !ids.has(o.id)));
       setError("");
     } catch (e) {
@@ -185,6 +207,7 @@ export default function JkChat() {
           </button>
         )}
       </div>
+      {chat?.jobs?.map((j) => <JobCard key={j.id} job={j} />)}
       {(chat?.approvals.length || flash) ? (
         <div className="jk-approvals">
           {flash && <p className="jk-flash" role="status">{flash}</p>}

@@ -45,6 +45,16 @@ export const TOOLS: Tool[] = [
     description: "작업의 상태·제목·마감·우선순위를 바꾼다. 바꿀 항목만 보낸다. due_date를 빈 문자열로 보내면 마감을 지운다. 실행 전에 사용자 승인을 받는다.",
     inputSchema: schema({ task_id: str("작업 id"), task_title: str("승인 카드에 보일 작업 이름"), status: str("할 일 | 진행 중 | 확인 대기 | 완료"), title: str("새 제목"), due_date: str("YYYY-MM-DD"), priority: str("낮음 | 보통 | 높음") }, ["task_id", "task_title"]),
   },
+  {
+    name: "start_code_job", method: "POST", path: "jkos/jobs",
+    description: "코드 수정을 맥 JKOS 작업실 실행기에 맡긴다. 맥이 전용 워크트리에서 기획→구현(Claude)→검토(Codex)→테스트까지 하고, PR·머지는 사용자 폰의 J.K 탭 승인 카드로 따로 묻는다. 레포가 연결된 프로젝트만 된다. 실행 전에 사용자 승인을 받는다.",
+    inputSchema: schema({ project_id: str("프로젝트 id (list_projects)"), request: str("수정 요청. 화면·파일·기대 결과 등 맥락을 붙여 구체적으로") }, ["project_id", "request"]),
+  },
+  {
+    name: "list_code_jobs", method: "GET", path: "jkos/jobs",
+    description: "작업실 코드 작업 최근 10개: 단계(setup·plan·build·review·fix·test·ready=PR 대기·pr=머지 대기·merged), 상태(running·waiting·stopped·failed·done), PR 주소.",
+    inputSchema: schema({}),
+  },
 ];
 
 const annotations = (tool: Tool) =>
@@ -104,7 +114,7 @@ export async function handleMcp(request: Request) {
         result: {
           protocolVersion: typeof params?.protocolVersion === "string" ? params.protocolVersion : "2025-06-18",
           capabilities: { tools: {} },
-          serverInfo: { name: "jkos", version: "1.1.0" },
+          serverInfo: { name: "jkos", version: "1.2.0" },
           instructions: "JKOS(개인 업무 OS)의 프로젝트·작업·미팅·청구 데이터를 읽고, 사용자 승인을 받아 작업을 추가·수정하는 도구예요. 삭제와 청구 변경은 할 수 없어요.",
         },
       });

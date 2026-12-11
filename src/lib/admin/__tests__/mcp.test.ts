@@ -49,11 +49,11 @@ describe("handleMcp", () => {
     expect(body.result).toMatchObject({ protocolVersion: "2025-11-25", capabilities: { tools: {} }, serverInfo: { name: "jkos" } });
   });
 
-  it("lists eight read-only tools and two non-destructive write tools", async () => {
+  it("lists nine read-only tools and three non-destructive write tools", async () => {
     const { result } = await (await rpc("tools/list")).json();
     type T = { name: string; annotations: { readOnlyHint: boolean; destructiveHint?: boolean } };
-    expect(result.tools.filter((t: T) => t.annotations.readOnlyHint)).toHaveLength(8);
-    expect(result.tools.filter((t: T) => !t.annotations.readOnlyHint).map((t: T) => [t.name, t.annotations.destructiveHint])).toEqual([["create_task", false], ["update_task", false]]);
+    expect(result.tools.filter((t: T) => t.annotations.readOnlyHint)).toHaveLength(9);
+    expect(result.tools.filter((t: T) => !t.annotations.readOnlyHint).map((t: T) => [t.name, t.annotations.destructiveHint])).toEqual([["create_task", false], ["update_task", false], ["start_code_job", false]]);
   });
 
   it("accepts notifications without a body and rejects unknown methods", async () => {
