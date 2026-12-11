@@ -1,16 +1,7 @@
 import { authenticateDevice, isAuthenticated, runWithAuth } from "@/lib/admin/auth";
-import { billingRoutes } from "@/lib/admin/api/billing";
 import type { Body, Method } from "@/lib/admin/api/common";
-import { documentRoutes } from "@/lib/admin/api/documents";
-import { projectRoutes } from "@/lib/admin/api/projects";
-import { productivityRoutes } from "@/lib/admin/api/productivity";
 import { findRoute } from "@/lib/admin/api/router";
-import { taskRoutes } from "@/lib/admin/api/tasks";
-import { workspaceRoutes } from "@/lib/admin/api/workspace";
-import { googleRoutes } from "@/lib/admin/api/google";
-import { deviceRoutes } from "@/lib/admin/api/devices";
-import { jkosRoutes } from "@/lib/admin/api/jkos";
-import { reportRoutes } from "@/lib/admin/api/reports";
+import { adminRoutes as routes } from "@/lib/admin/api/routes";
 import { errorResponse, fail } from "@/lib/admin/http";
 import { assertOrigin, relyingParty } from "@/lib/admin/webauthn";
 
@@ -19,7 +10,6 @@ export const dynamic = "force-dynamic";
 
 type Context = { params: Promise<{ path: string[] }> };
 
-const routes = [...projectRoutes, ...taskRoutes, ...billingRoutes, ...documentRoutes, ...workspaceRoutes, ...productivityRoutes, ...googleRoutes, ...deviceRoutes, ...jkosRoutes, ...reportRoutes];
 const fallbackMessage: Record<Method, string> = {
   GET: "불러오지 못했습니다.",
   POST: "저장하지 못했습니다.",
