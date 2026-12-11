@@ -2,7 +2,7 @@
   "id": "/admin",
   "name": "Joowon Kim Workspace",
   "short_name": "내 작업실",
-  "start_url": "/admin/jk",
+  "start_url": "/admin",
   "scope": "/admin",
   "display": "standalone",
   "background_color": "#141414",
