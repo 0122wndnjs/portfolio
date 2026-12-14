@@ -479,8 +479,8 @@ textarea.rd-field { padding: 12px; line-height: 1.6; }
 @media (min-width: 1024px) { .jk-chat { height: calc(100dvh - 12px); max-width: 760px; } }
 /* 입력 중(키보드 열림)에는 하단 탭을 숨겨 대화 칸을 넓힌다. */
 @media (max-width: 1023px) {
-  .admin-workspace:has(.jk-input textarea:focus) .rd-tabbar { display: none; }
-  .admin-workspace:has(.jk-input textarea:focus) .jk-chat { height: calc(100dvh - 24px); }
+  .admin-workspace:has(.jk-composer textarea:focus) .rd-tabbar { display: none; }
+  .admin-workspace:has(.jk-composer textarea:focus) .jk-chat { height: calc(100dvh - 24px); }
 }
 /* 키보드를 열거나 끝까지 당길 때 보이는 바탕(html·body)이 포트폴리오의 밝은 배경이라, 어두운 테마에선 같이 어둡게. */
 html:has(.admin-workspace[data-theme="dark"]),
@@ -506,13 +506,56 @@ html:has(.admin-workspace[data-theme="dark"]) body { background: #0f1115; }
 .jk-job small { color: var(--workspace-muted); overflow-wrap: anywhere; }
 .jk-job a { color: var(--workspace-accent); }
 .jk-flash { margin: 0; font-size: 13px; color: var(--workspace-muted); }
-.jk-log { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding: 4px 2px; }
-.jk-msg { max-width: 85%; padding: 10px 12px; border-radius: 14px; font-size: 14px; line-height: 1.5; }
+.jk-log { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 16px; padding: 8px 2px 12px; }
+/* 내 말은 오른쪽 둥근 말풍선, J.K 는 왼쪽 아바타 + 바탕 없는 글(AI 채팅 앱 방식). */
+.jk-msg { max-width: 86%; font-size: 15px; line-height: 1.6; color: var(--workspace-text); }
 .jk-msg p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-.jk-msg small { display: block; margin-top: 4px; font-size: 11px; opacity: .7; }
-.jk-msg.is-me { align-self: flex-end; background: var(--workspace-accent); color: #fff; border-bottom-right-radius: 4px; }
-.jk-msg.is-jk { align-self: flex-start; background: var(--workspace-surface); color: var(--workspace-text); border: 1px solid var(--workspace-border); border-bottom-left-radius: 4px; }
-.jk-msg.is-failed { border-color: var(--rd-danger); }
-.jk-input { display: flex; align-items: flex-end; gap: 8px; padding-top: 4px; }
-.jk-input textarea { flex: 1; min-height: 44px; max-height: 140px; resize: none; padding: 11px 12px; border: 1px solid var(--workspace-border); border-radius: 10px; background: var(--workspace-input); color: var(--workspace-text); font: inherit; font-size: 16px; }
-.jk-input .rd-btn { min-height: 44px; }
+.jk-msg small { display: block; margin-top: 4px; font-size: 11px; color: var(--workspace-subtle); }
+.jk-msg a { color: var(--workspace-accent); text-decoration: underline; text-underline-offset: 2px; }
+.jk-msg.is-me { align-self: flex-end; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+.jk-msg.is-me p { padding: 9px 15px; border-radius: 20px; background: var(--workspace-hover); }
+.jk-msg.is-me small.is-failed, .jk-msg.is-failed p { color: var(--rd-danger); }
+.jk-msg.is-jk { align-self: stretch; max-width: 100%; display: grid; grid-template-columns: 28px minmax(0, 1fr); column-gap: 10px; }
+.jk-msg.is-feed { font-size: 13.5px; color: var(--workspace-muted); }
+.jk-msg.is-feed .jk-avatar { background: var(--workspace-hover); color: var(--workspace-muted); }
+.jk-avatar { width: 28px; height: 28px; display: grid; place-items: center; border-radius: 50%; background: var(--workspace-accent); color: #fff; font-size: 10.5px; font-weight: 700; letter-spacing: .02em; }
+.jk-avatar.is-big { width: 48px; height: 48px; font-size: 15px; }
+.jk-files { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.jk-files img { display: block; width: 124px; height: 124px; object-fit: cover; border: 1px solid var(--workspace-border); border-radius: 16px; }
+.jk-msg .jk-file { display: inline-flex; align-items: center; gap: 6px; max-width: 240px; padding: 9px 13px; border: 1px solid var(--workspace-border); border-radius: 16px; background: var(--workspace-surface); color: var(--workspace-text); font-size: 13px; text-decoration: none; }
+.jk-file span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.jk-typing > div { display: flex; align-items: center; gap: 4px; min-height: 28px; }
+.jk-typing i { width: 6px; height: 6px; border-radius: 50%; background: var(--workspace-muted); animation: jk-dot 1.2s infinite ease-in-out; }
+.jk-typing i:nth-child(2) { animation-delay: .15s; }
+.jk-typing i:nth-child(3) { animation-delay: .3s; }
+.jk-typing small { margin: 0 0 0 8px; }
+@keyframes jk-dot { 0%, 80%, 100% { opacity: .25; transform: translateY(0); } 40% { opacity: 1; transform: translateY(-3px); } }
+.jk-empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 24px 8px; text-align: center; color: var(--workspace-text); }
+.jk-empty h2 { margin: 6px 0 0; font-size: 22px; font-weight: 650; }
+.jk-empty p { margin: 0; font-size: 13.5px; color: var(--workspace-muted); }
+.jk-suggest { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 10px; }
+.jk-suggest button { padding: 9px 14px; border: 1px solid var(--workspace-border); border-radius: 999px; background: var(--workspace-surface); color: var(--workspace-text); font: inherit; font-size: 13.5px; cursor: pointer; }
+/* 입력: 둥근 상자 하나에 첨부 미리보기 · 글 · 도구 줄. */
+.jk-composer { flex: none; display: flex; flex-direction: column; gap: 4px; padding: 8px 8px 6px 14px; border: 1px solid var(--workspace-border); border-radius: 26px; background: var(--workspace-surface); box-shadow: 0 6px 24px rgb(0 0 0 / .08); }
+.jk-composer.is-drop { border-style: dashed; border-color: var(--workspace-accent); }
+.jk-drop { margin: 0; font-size: 13px; color: var(--workspace-accent); }
+.jk-composer:focus-within { border-color: color-mix(in srgb, var(--workspace-accent) 55%, var(--workspace-border)); }
+.jk-composer textarea { min-height: 26px; max-height: 160px; resize: none; padding: 6px 4px 2px 0; border: 0; outline: 0; background: transparent; color: var(--workspace-text); font: inherit; font-size: 16px; line-height: 1.5; }
+.jk-tools { display: flex; align-items: center; gap: 2px; margin-left: -8px; }
+.jk-icon { width: 38px; height: 38px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--workspace-muted); font-size: 20px; cursor: pointer; }
+.jk-icon:hover { background: var(--workspace-hover); color: var(--workspace-text); }
+.jk-icon.is-busy { animation: jk-pulse 1s infinite; }
+.jk-send { width: 36px; height: 36px; display: grid; place-items: center; margin-left: auto; padding: 0; border: 0; border-radius: 50%; background: var(--workspace-text); color: var(--workspace-surface); font-size: 18px; cursor: pointer; }
+.jk-send:disabled { opacity: .25; cursor: default; }
+.jk-attachments { display: flex; gap: 8px; overflow-x: auto; padding: 4px 0 2px; }
+.jk-att { position: relative; flex: none; width: 64px; height: 64px; display: grid; place-items: center; overflow: hidden; border: 1px solid var(--workspace-border); border-radius: 14px; background: var(--workspace-hover); color: var(--workspace-muted); font-size: 10px; text-align: center; }
+.jk-att img { width: 100%; height: 100%; object-fit: cover; }
+.jk-att span { display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 0 4px; overflow: hidden; overflow-wrap: anywhere; max-height: 100%; }
+.jk-att span svg { flex: none; font-size: 18px; }
+.jk-att.is-loading img, .jk-att.is-loading span { animation: jk-pulse 1s infinite; }
+.jk-att.is-error { border-color: var(--rd-danger); }
+.jk-att button { position: absolute; top: 3px; right: 3px; width: 20px; height: 20px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 50%; background: rgb(0 0 0 / .65); color: #fff; font-size: 12px; cursor: pointer; }
+.jk-recording { display: flex; align-items: center; gap: 8px; min-height: 34px; font-size: 15px; color: var(--workspace-text); }
+.jk-rec-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--rd-danger); animation: jk-pulse 1s infinite; }
+@keyframes jk-pulse { 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { .jk-typing i, .jk-icon.is-busy, .jk-att.is-loading img, .jk-att.is-loading span, .jk-rec-dot { animation: none; } }

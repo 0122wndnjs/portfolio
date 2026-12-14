@@ -43,3 +43,18 @@ describe("code jobs", () => {
     expect(visibleJobs(jobs, now).map((j) => j.id)).toEqual(["a", "c", "d"]);
   });
 });
+
+describe("attachments in the timeline", () => {
+  it("keeps a message's attachments on my entry only", async () => {
+    const { parseFiles, cleanName } = await import("@/lib/admin/jkos-files");
+    const files = [{ id: "a".repeat(32), name: "shot.png", mime: "image/png" }];
+    const [me, reply] = timeline([{ ...cmd("1", "2026-11-26T01:00:00Z", "2026-11-26T01:01:00Z", "봤어요"), files }], []);
+    expect(me.files).toEqual(files);
+    expect(reply.files).toBeUndefined();
+    expect(parseFiles(JSON.stringify(files))).toEqual(files);
+    expect(parseFiles("not json")).toEqual([]);
+    expect(parseFiles(JSON.stringify([{ id: 1 }, null]))).toEqual([]);
+    expect(cleanName("a/b\\c\u0000.png")).toBe("a_b_c_.png");
+    expect(cleanName("   ")).toBe("file");
+  });
+});

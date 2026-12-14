@@ -41,7 +41,7 @@ describe("GET jkos/chat", () => {
   it("is read-only and returns commands, feed and pending approvals", async () => {
     all.mockResolvedValueOnce([{ id: "c1" }]).mockResolvedValueOnce([{ id: "f1" }]).mockResolvedValueOnce([{ id: "a1" }]);
     const res = await asSession(() => route("GET", "jkos/chat").handler(ctx()));
-    expect(await res.json()).toEqual({ commands: [{ id: "c1" }], feed: [{ id: "f1" }], approvals: [{ id: "a1" }], jobs: [] });
+    expect(await res.json()).toEqual({ commands: [{ id: "c1", files: [] }], feed: [{ id: "f1" }], approvals: [{ id: "a1" }], jobs: [] });
     expect(queries.every((q) => q.trimStart().startsWith("SELECT"))).toBe(true);
     expect(queries.find((q) => q.includes("jkos_approvals"))).toContain("status='pending'");
   });
@@ -69,6 +69,79 @@ describe("POST jkos/chat", () => {
   it("accepts exactly 4000 chars", async () => {
     await route("POST", "jkos/chat").handler(ctx({ text: "x".repeat(4000) }));
     expect(run).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("attachments", () => {
+  const fid = "a".repeat(32);
+  const b64 = (n: number) => Buffer.alloc(n, 1).toString("base64");
+
+  it("stores an allowed file and returns its id and size", async () => {
+    const res = await route("POST", "jkos/files").handler(ctx({ name: "../shot.png", mime: "image/png", data: b64(10) }));
+    const body = await res.json();
+    expect(body).toMatchObject({ name: ".._shot.png", mime: "image/png", size: 10 });
+    expect(body.id).toMatch(/^[0-9a-f]{32}$/);
+    expect(run).toHaveBeenCalledWith(body.id, ".._shot.png", "image/png", 10, b64(10), expect.any(String));
+  });
+
+  it.each([
+    [{ name: "x.html", mime: "text/html", data: b64(10) }],
+    [{ name: "x.svg", mime: "image/svg+xml", data: b64(10) }],
+    [{ name: "x.png", mime: "image/png", data: "" }],
+    [{ name: "x.png", mime: "image/png", data: "not base64!" }],
+    [{ name: "big.png", mime: "image/png", data: b64(3 * 1024 * 1024 + 3) }],
+  ])("rejects %#", async (body) => {
+    await expect(route("POST", "jkos/files").handler(ctx(body))).rejects.toMatchObject({ status: 400 });
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it("queues a message with only attachments", async () => {
+    get.mockResolvedValueOnce({ id: fid, name: "shot.png", mime: "image/png" });
+    const res = await route("POST", "jkos/chat").handler(ctx({ text: "", files: [fid] }));
+    const { id } = await res.json();
+    expect(run).toHaveBeenCalledWith(id, "", expect.any(String), expect.any(String), JSON.stringify([{ id: fid, name: "shot.png", mime: "image/png" }]));
+  });
+
+  it("rejects expired attachments and too many attachments", async () => {
+    get.mockResolvedValueOnce(undefined);
+    await expect(route("POST", "jkos/chat").handler(ctx({ text: "봐 줘", files: [fid] }))).rejects.toMatchObject({ status: 400 });
+    const many = Array.from({ length: 9 }, (_, i) => String(i).padStart(32, "0"));
+    await expect(route("POST", "jkos/chat").handler(ctx({ text: "봐 줘", files: many }))).rejects.toMatchObject({ status: 400 });
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it("serves a file with its type and a sandbox policy", async () => {
+    get.mockResolvedValueOnce({ name: "견적.pdf", mime: "application/pdf", data: b64(4) });
+    const res = await route("GET", "jkos/files/:id").handler(ctx({}, { id: fid }));
+    expect(res.headers.get("content-type")).toBe("application/pdf");
+    expect(res.headers.get("content-security-policy")).toContain("sandbox");
+    expect(res.headers.get("content-disposition")).toContain(encodeURIComponent("견적.pdf"));
+    expect(new Uint8Array(await res.arrayBuffer())).toHaveLength(4);
+    await expect(route("GET", "jkos/files/:id").handler(ctx({}, { id: "../etc" }))).rejects.toMatchObject({ status: 404 });
+  });
+
+  it("hands commands to the Mac with parsed attachments", async () => {
+    const row = { id: "c1", text: "봐 줘", created_at: "t", files: JSON.stringify([{ id: fid, name: "a.png", mime: "image/png" }]) };
+    all.mockImplementation(async () => (queries.at(-1)?.includes("SET status='running'") ? [row] : []));
+    const res = await asDevice(() => route("GET", "jkos/commands").handler(ctx()));
+    expect((await res.json()).commands[0].files).toEqual([{ id: fid, name: "a.png", mime: "image/png" }]);
+  });
+});
+
+describe("POST jkos/transcribe", () => {
+  it("rejects formats Gemini cannot take", async () => {
+    await expect(route("POST", "jkos/transcribe").handler(ctx({ mime: "video/mp4", audio: "AAAA" }))).rejects.toMatchObject({ status: 400 });
+  });
+
+  it("returns the transcript", async () => {
+    vi.stubEnv("GEMINI_API_KEY", "k");
+    const fetch = vi.fn(async () => Response.json({ candidates: [{ content: { parts: [{ text: " 오늘 일정 알려 줘 \n" }] } }] }));
+    vi.stubGlobal("fetch", fetch);
+    const res = await route("POST", "jkos/transcribe").handler(ctx({ mime: "audio/mp4", audio: "AAAA" }));
+    expect(await res.json()).toEqual({ text: "오늘 일정 알려 줘" });
+    expect(JSON.parse(String((fetch.mock.calls[0] as unknown as [string, RequestInit])[1].body)).contents[0].parts[1].inline_data).toEqual({ mime_type: "audio/mp4", data: "AAAA" });
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
   });
 });
 

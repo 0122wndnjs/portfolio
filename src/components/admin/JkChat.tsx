@@ -1,13 +1,17 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { FiBell, FiSend } from "react-icons/fi";
+import { FiArrowUp, FiBell, FiCheck, FiFileText, FiMic, FiPlus, FiX } from "react-icons/fi";
 import { api, ApiError } from "@/components/admin/api";
+import { prepare, toBase64 } from "@/components/admin/jk-attach";
+import { MAX_FILES, type JkFile } from "@/lib/admin/jkos-files";
 import { JOB_STEPS, jobStep, timeline, visibleJobs, type CodeJob, type JkCommand, type JkFeed } from "@/lib/admin/jkos-timeline";
 
 type Approval = { id: string; summary: string; created_at: string };
 type Chat = { commands: JkCommand[]; feed: JkFeed[]; approvals: Approval[]; jobs?: CodeJob[] };
-type Outgoing = { key: string; id?: string; text: string; failed?: boolean; created_at: string };
+type Outgoing = { key: string; id?: string; text: string; files: Pending[]; failed?: boolean; created_at: string };
+/** 입력칸에 붙인 첨부: 올리는 중(id 없음) → 올림(id) 또는 실패(error). */
+type Pending = { key: string; name: string; mime: string; preview?: string; id?: string; error?: string };
 
 const STATUS: Record<string, string> = { queued: "대기", running: "처리 중", done: "완료", failed: "실패", expired: "만료" };
 const POLL_MS = 5000;
@@ -19,8 +23,38 @@ function keyBytes(base64url: string) {
   return Uint8Array.from(raw, (c) => c.charCodeAt(0));
 }
 
-/** J.K 답의 **굵게** 만 살린다(텍스트로 그리므로 HTML 은 들어가지 않는다). */
-const rich = (text: string) => text.split(/\*\*(.+?)\*\*/g).map((part, i) => (i % 2 ? <strong key={i}>{part}</strong> : part));
+const VOICE_MAX_S = 120;
+const SUGGEST = ["오늘 할 일 알려 줘", "이번 주 일정 정리해 줘", "사진 붙여서 고쳐 달라기"];
+const LINK = /(https?:\/\/[^\s)]+)/g;
+
+/** J.K 답의 **굵게** 와 http(s) 링크만 살린다(텍스트로 그리므로 HTML 은 들어가지 않는다). */
+const rich = (text: string) =>
+  text.split(/\*\*(.+?)\*\*/g).map((part, i) =>
+    i % 2 ? <strong key={i}>{part}</strong> : part.split(LINK).map((p, j) => (j % 2 ? <a key={`${i}-${j}`} href={p} target="_blank" rel="noreferrer">{p}</a> : p)));
+
+const fileUrl = (id: string) => `/api/admin/jkos/files/${id}`;
+
+/** 메시지에 붙은 첨부: 사진은 썸네일(누르면 원본), 나머지는 파일 칩. */
+function Files({ files }: { files: (JkFile | Pending)[] }) {
+  if (!files.length) return null;
+  return (
+    <div className="jk-files">
+      {files.map((f) => {
+        const src = "preview" in f && f.preview ? f.preview : f.id ? fileUrl(f.id) : "";
+        const key = "key" in f ? f.key : f.id;
+        if (f.mime.startsWith("image/") && src)
+          // 로그인이 필요한 API·blob 주소라 next/image 최적화를 쓰지 않는다.
+          // eslint-disable-next-line @next/next/no-img-element
+          return <a key={key} href={src} target="_blank" rel="noreferrer"><img src={src} alt={f.name} loading="lazy" /></a>;
+        return (
+          <a key={key} className="jk-file" href={f.id ? fileUrl(f.id) : undefined} target="_blank" rel="noreferrer">
+            <FiFileText aria-hidden="true" /><span>{f.name}</span>
+          </a>
+        );
+      })}
+    </div>
+  );
+}
 
 const JOB_STATE: Record<string, string> = { running: "진행 중", waiting: "승인 대기", stopped: "멈춤", failed: "실패", done: "끝" };
 
@@ -52,6 +86,17 @@ export default function JkChat() {
   const [outgoing, setOutgoing] = useState<Outgoing[]>([]);
   const [busy, setBusy] = useState("");
   const [flash, setFlash] = useState("");
+  const [pending, setPending] = useState<Pending[]>([]);
+  // 음성 입력: idle → rec(녹음 중) → busy(받아 적는 중) → idle
+  const [voice, setVoice] = useState<"idle" | "rec" | "busy">("idle");
+  const [secs, setSecs] = useState(0);
+  const recorder = useRef<{ rec: MediaRecorder; keep: boolean } | null>(null);
+  const voiceLock = useRef(false);
+  // 첨부 자리: 변환 중인 것까지 미리 잡아 동시에 여러 번 붙여도 8개를 넘지 않게. preparing 동안엔 보내기를 막는다.
+  const slots = useRef(0);
+  const [preparing, setPreparing] = useState(0);
+  const picker = useRef<HTMLInputElement>(null);
+  const input = useRef<HTMLTextAreaElement>(null);
   // off: 켤 수 있음, on: 이 기기 구독됨, null: 지원 안 함(아이폰은 홈 화면에 추가한 앱에서만) 또는 확인 전.
   const [pushState, setPushState] = useState<"off" | "on" | null>(null);
   const pushKey = useRef<string | null>(null);
@@ -160,19 +205,176 @@ export default function JkChat() {
 
   const items = timeline(chat?.commands ?? [], chat?.feed ?? []);
   const count = items.length + outgoing.length;
+  // 맥이 받기 전(대기)·처리 중인 내 메시지가 있으면 J.K 가 "생각 중".
+  const waiting = outgoing.some((o) => !o.failed) || (chat?.commands ?? []).some((c) => c.status === "queued" || c.status === "running");
+  const queuedOnly = !(chat?.commands ?? []).some((c) => c.status === "running");
   useEffect(() => {
     bottom.current?.scrollIntoView({ block: "end" });
-  }, [count]);
+  }, [count, waiting]);
+
+  // 입력칸은 글 길이에 맞춰 늘어난다(최대 160px, 그 뒤로는 스크롤).
+  useEffect(() => {
+    const el = input.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
+  }, [text, voice]);
+
+  /** 고른 파일을 첨부로 바꿔 바로 올린다. 보내기 전에 빼면 서버에 남은 건 14일 뒤 지워진다. */
+  async function attach(list: FileList | File[] | null) {
+    const files = Array.from(list ?? []);
+    if (picker.current) picker.current.value = "";
+    for (const file of files) {
+      if (slots.current >= MAX_FILES) {
+        setFlash(`첨부는 ${MAX_FILES}개까지예요.`);
+        break;
+      }
+      let parts;
+      setPreparing((n) => n + 1);
+      try {
+        parts = await prepare(file);
+      } catch (e) {
+        setFlash(e instanceof Error ? e.message : "첨부하지 못했어요.");
+        continue;
+      } finally {
+        setPreparing((n) => n - 1);
+      }
+      for (const p of parts) {
+        if (slots.current >= MAX_FILES) {
+          setFlash(`첨부는 ${MAX_FILES}개까지예요.`);
+          if (p.preview) URL.revokeObjectURL(p.preview);
+          continue;
+        }
+        slots.current++;
+        const key = `a${++nextKey.current}`;
+        setPending((l) => [...l, { key, name: p.name, mime: p.mime, preview: p.preview }]);
+        api<{ id: string }>("/api/admin/jkos/files", "POST", { name: p.name, mime: p.mime, data: p.data })
+          .then(({ id }) => setPending((l) => l.map((x) => (x.key === key ? { ...x, id } : x))))
+          .catch((e) => setPending((l) => l.map((x) => (x.key === key ? { ...x, error: e instanceof Error ? e.message : "올리지 못했어요." } : x))));
+      }
+    }
+  }
+
+  function unattach(key: string) {
+    slots.current = Math.max(0, slots.current - 1);
+    setPending((l) => {
+      const gone = l.find((x) => x.key === key);
+      if (gone?.preview) URL.revokeObjectURL(gone.preview);
+      return l.filter((x) => x.key !== key);
+    });
+  }
+
+  async function startVoice() {
+    // 권한 창을 기다리는 동안 두 번 눌러도 녹음은 하나만.
+    if (voice !== "idle" || voiceLock.current) return;
+    voiceLock.current = true;
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const type = ["audio/mp4", "audio/webm;codecs=opus", "audio/webm"].find((t) => MediaRecorder.isTypeSupported(t));
+      const rec = new MediaRecorder(stream, type ? { mimeType: type, audioBitsPerSecond: 64_000 } : undefined);
+      const chunks: Blob[] = [];
+      const self = { rec, keep: true };
+      rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+      rec.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        recorder.current = null;
+        if (!self.keep || !chunks.length) return setVoice("idle");
+        setVoice("busy");
+        try {
+          const blob = new Blob(chunks, { type: rec.mimeType || type || "audio/mp4" });
+          const { text: said } = await api<{ text: string }>("/api/admin/jkos/transcribe", "POST", { audio: await toBase64(blob), mime: blob.type });
+          if (said) setText((t) => (t.trim() ? `${t.trimEnd()} ${said}` : said));
+          else setFlash("말소리를 알아듣지 못했어요. 다시 해 볼까요?");
+        } catch (e) {
+          setFlash(e instanceof Error ? e.message : "받아 적지 못했어요.");
+        } finally {
+          setVoice("idle");
+          input.current?.focus();
+        }
+      };
+      try {
+        rec.start(1000);
+      } catch (e) {
+        stream.getTracks().forEach((t) => t.stop());
+        throw e;
+      }
+      recorder.current = self;
+      setSecs(0);
+      setVoice("rec");
+    } catch {
+      setFlash("마이크를 쓸 수 없어요. 기기 설정에서 마이크를 허용해 주세요.");
+    } finally {
+      voiceLock.current = false;
+    }
+  }
+
+  // 화면을 떠나면 녹음을 버리고 마이크를 끈다.
+  useEffect(() => () => {
+    const r = recorder.current;
+    if (r) {
+      r.keep = false;
+      r.rec.stop();
+    }
+  }, []);
+
+  /** 녹음 끝: keep=true 면 받아 적고, false 면 버린다. */
+  function stopVoice(keep: boolean) {
+    const r = recorder.current;
+    if (!r) return;
+    r.keep = keep;
+    r.rec.stop();
+  }
+
+  // 녹음 시간 표시, 2분이 되면 자동으로 받아 적는다.
+  useEffect(() => {
+    if (voice !== "rec") return;
+    const t = window.setInterval(() => setSecs((s) => s + 1), 1000);
+    return () => window.clearInterval(t);
+  }, [voice]);
+  useEffect(() => {
+    if (voice === "rec" && secs >= VOICE_MAX_S) stopVoice(true);
+  }, [voice, secs]);
+
+  // 창 어디에 놓아도 첨부한다. 막지 않으면 브라우저가 놓은 파일을 열어 관리자 화면을 떠난다.
+  const [dragging, setDragging] = useState(false);
+  const attachRef = useRef(attach);
+  useEffect(() => { attachRef.current = attach; });
+  useEffect(() => {
+    let timer = 0;
+    const over = (e: DragEvent) => {
+      if (!e.dataTransfer?.types.includes("Files")) return;
+      e.preventDefault();
+      setDragging(true);
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => setDragging(false), 200);
+    };
+    const drop = (e: DragEvent) => {
+      if (!e.dataTransfer?.types.includes("Files")) return;
+      e.preventDefault();
+      setDragging(false);
+      void attachRef.current(e.dataTransfer.files);
+    };
+    window.addEventListener("dragover", over);
+    window.addEventListener("drop", drop);
+    return () => { window.removeEventListener("dragover", over); window.removeEventListener("drop", drop); window.clearTimeout(timer); };
+  }, []);
+
+  const uploading = pending.some((p) => !p.id && !p.error);
+  const broken = pending.some((p) => p.error);
+  const canSend = (text.trim() || pending.length) && !preparing && !uploading && !broken && voice === "idle";
 
   async function send() {
     const value = text.trim();
-    if (!value || value.length > 4000) return;
+    if (!canSend || value.length > 4000) return;
+    const files = pending;
     const key = `o${++nextKey.current}`;
-    setOutgoing((list) => [...list, { key, text: value, created_at: new Date().toISOString() }]);
+    setOutgoing((list) => [...list, { key, text: value, files, created_at: new Date().toISOString() }]);
     setText("");
+    setPending([]);
+    slots.current = 0;
     try {
       await write(async () => {
-        const { id } = await api<{ id: string }>("/api/admin/jkos/chat", "POST", { text: value });
+        const { id } = await api<{ id: string }>("/api/admin/jkos/chat", "POST", { text: value, files: files.map((f) => f.id) });
         setOutgoing((list) => list.map((o) => (o.key === key ? { ...o, id } : o)));
       });
     } catch {
@@ -224,48 +426,120 @@ export default function JkChat() {
       ) : null}
       <div className="jk-log" aria-live="polite">
         {error && <p className="rd-error">{error}</p>}
-        {chat && !count && <p className="rd-empty">J.K에게 할 일을 말해 보세요. 맥의 JKOS가 처리해요.</p>}
-        {items.map((item) => (
-          <div key={item.key} className={`jk-msg ${item.kind === "me" ? "is-me" : "is-jk"} ${item.kind === "reply" && item.status === "failed" ? "is-failed" : ""}`}>
-            <p>{item.kind === "me" ? item.text : rich(item.text)}</p>
-            <small>
-              {item.kind === "me" ? `${STATUS[item.status] ?? item.status} · ${time(item.at)}` : item.kind === "feed" ? `알림 · ${time(item.at)}` : `J.K · ${time(item.at)}`}
-            </small>
+        {chat && !count && (
+          <div className="jk-empty">
+            <span className="jk-avatar is-big" aria-hidden="true">JK</span>
+            <h2>무엇을 도와드릴까요?</h2>
+            <p>맥의 JKOS가 처리해요. 사진·영상·파일도 붙일 수 있어요.</p>
+            <div className="jk-suggest">
+              {SUGGEST.map((s, i) => (
+                <button key={s} type="button" onClick={() => {
+                  // 마지막 제안은 첨부를 열고 요청 머리말만 채운다.
+                  setText(i === SUGGEST.length - 1 ? "이 화면처럼 고쳐 줘: " : s);
+                  if (i === SUGGEST.length - 1) picker.current?.click(); else input.current?.focus();
+                }}>{s}</button>
+              ))}
+            </div>
           </div>
-        ))}
+        )}
+        {items.map((item) =>
+          item.kind === "me" ? (
+            <div key={item.key} className="jk-msg is-me">
+              <Files files={item.files ?? []} />
+              {item.text && <p>{item.text}</p>}
+              {item.status !== "done" && item.status !== "running" && item.status !== "queued" && <small>{STATUS[item.status] ?? item.status} · {time(item.at)}</small>}
+            </div>
+          ) : (
+            <div key={item.key} className={`jk-msg is-jk ${item.kind === "feed" ? "is-feed" : ""} ${item.kind === "reply" && item.status === "failed" ? "is-failed" : ""}`}>
+              <span className="jk-avatar" aria-hidden="true">{item.kind === "feed" ? <FiBell /> : "JK"}</span>
+              <div>
+                <p>{rich(item.text)}</p>
+                <small>{item.kind === "feed" ? "알림" : "J.K"} · {time(item.at)}</small>
+              </div>
+            </div>
+          ),
+        )}
         {outgoing.map((o) => (
           <div key={o.key} className="jk-msg is-me">
-            <p>{o.text}</p>
-            <small>{o.failed ? "전송 실패" : "보내는 중"} · {time(o.created_at)}</small>
+            <Files files={o.files} />
+            {o.text && <p>{o.text}</p>}
+            {o.failed && <small className="is-failed">전송 실패 · {time(o.created_at)}</small>}
           </div>
         ))}
+        {waiting && (
+          <div className="jk-msg is-jk jk-typing" role="status">
+            <span className="jk-avatar" aria-hidden="true">JK</span>
+            <div><i /><i /><i /><small>{queuedOnly ? "맥이 받기를 기다려요" : "J.K가 처리 중이에요"}</small></div>
+          </div>
+        )}
         <div ref={bottom} />
       </div>
       <form
-        className="jk-input"
+        className={`jk-composer ${dragging ? "is-drop" : ""}`}
         onSubmit={(e) => {
           e.preventDefault();
           void send();
         }}
       >
-        <textarea
-          rows={1}
-          maxLength={4000}
-          value={text}
-          placeholder="J.K에게 말하기"
-          aria-label="J.K에게 보낼 메시지"
-          onChange={(e) => setText(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-              e.preventDefault();
-              void send();
-            }
-          }}
-        />
-        {/* 누를 때 입력칸 포커스를 뺏지 않는다: 키보드가 닫히며 하단 탭이 다시 나타나 버튼이 밀리는 걸 막는다. */}
-        <button type="submit" className="rd-btn is-primary" disabled={!text.trim()} aria-label="보내기" onMouseDown={(e) => e.preventDefault()}>
-          <FiSend aria-hidden="true" />
-        </button>
+        {dragging && <p className="jk-drop" role="status">놓으면 첨부돼요</p>}
+        {(pending.length > 0 || preparing > 0) && (
+          <div className="jk-attachments">
+            {pending.map((p) => (
+              <div key={p.key} className={`jk-att ${p.error ? "is-error" : !p.id ? "is-loading" : ""}`} title={p.error || p.name}>
+                {/* eslint-disable-next-line @next/next/no-img-element -- blob 미리보기 */}
+                {p.preview ? <img src={p.preview} alt={p.name} /> : <span><FiFileText aria-hidden="true" />{p.name}</span>}
+                <button type="button" aria-label={`${p.name} 빼기`} onClick={() => unattach(p.key)}><FiX aria-hidden="true" /></button>
+              </div>
+            ))}
+            {preparing > 0 && <div className="jk-att is-loading" role="status"><span>준비 중</span></div>}
+          </div>
+        )}
+        {voice === "rec" ? (
+          <div className="jk-recording" role="status">
+            <span className="jk-rec-dot" aria-hidden="true" /> 듣고 있어요 · {Math.floor(secs / 60)}:{String(secs % 60).padStart(2, "0")}
+          </div>
+        ) : (
+          <textarea
+            ref={input}
+            rows={1}
+            maxLength={4000}
+            value={text}
+            disabled={voice === "busy"}
+            placeholder={voice === "busy" ? "받아 적는 중…" : "J.K에게 말하기"}
+            aria-label="J.K에게 보낼 메시지"
+            onChange={(e) => setText(e.target.value)}
+            onPaste={(e) => {
+              if (e.clipboardData.files.length) {
+                e.preventDefault();
+                void attach(e.clipboardData.files);
+              }
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                void send();
+              }
+            }}
+          />
+        )}
+        <div className="jk-tools">
+          {voice === "rec" ? (
+            <>
+              <button type="button" className="jk-icon" aria-label="녹음 버리기" onClick={() => stopVoice(false)}><FiX aria-hidden="true" /></button>
+              <button type="button" className="jk-send" aria-label="받아 적기" onClick={() => stopVoice(true)}><FiCheck aria-hidden="true" /></button>
+            </>
+          ) : (
+            <>
+              <input ref={picker} type="file" multiple hidden accept="image/*,video/*,.pdf,.txt,.md,.csv,.json" onChange={(e) => void attach(e.target.files)} />
+              <button type="button" className="jk-icon" aria-label="사진·영상·파일 첨부" onClick={() => picker.current?.click()}><FiPlus aria-hidden="true" /></button>
+              <button type="button" className={`jk-icon ${voice === "busy" ? "is-busy" : ""}`} aria-label="말로 입력" disabled={voice === "busy"} onClick={() => void startVoice()}><FiMic aria-hidden="true" /></button>
+              {/* 누를 때 입력칸 포커스를 뺏지 않는다: 키보드가 닫히며 하단 탭이 다시 나타나 버튼이 밀리는 걸 막는다. */}
+              <button type="submit" className="jk-send" disabled={!canSend} aria-label={preparing || uploading ? "첨부 올리는 중" : "보내기"} onMouseDown={(e) => e.preventDefault()}>
+                <FiArrowUp aria-hidden="true" />
+              </button>
+            </>
+          )}
+        </div>
       </form>
     </div>
   );

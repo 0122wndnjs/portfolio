@@ -11,6 +11,7 @@ import { currentAuth } from "@/lib/admin/auth";
 import { push, pushPublicKey } from "@/lib/admin/push";
 import { newId, now, type Route } from "./common";
 import type { CodeJob } from "@/lib/admin/jkos-timeline";
+import { FILE_ID, FILE_MIMES, FILE_TTL_DAYS, MAX_FILE_BYTES, MAX_FILES, cleanName, parseFiles, type JkFile } from "@/lib/admin/jkos-files";
 
 const COMMAND_TTL_MS = 60 * 60_000;
 const APPROVAL_TTL_MS = 30 * 60_000;
@@ -52,6 +53,39 @@ async function expireOld() {
     .all(now(), ago(COMMAND_TTL_MS))) as { text: string }[];
   for (const c of stale) await say(`⌛ 만료됨 (맥이 1시간 안에 받지 못했어요): ${c.text.slice(0, 80)}`);
   await db.prepare(`UPDATE jkos_approvals SET status='expired' WHERE status='pending' AND NOT ${FRESH_APPROVAL}`).run(...freshArgs());
+  await db.prepare("DELETE FROM jkos_files WHERE created_at<?").run(ago(FILE_TTL_DAYS * 86_400_000)).catch(() => {});
+}
+
+/** base64 본문을 검사해 바이트 수를 돌려준다(디코드 없이). */
+function base64Size(data: string, max: number) {
+  if (!data || data.length > Math.ceil(max / 3) * 4 + 4 || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) throw new HttpError(400, `파일이 비었거나 너무 커요(${Math.round(max / 1024 / 1024)}MB까지).`);
+  const size = Math.floor((data.length * 3) / 4) - (data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0);
+  if (size > max) throw new HttpError(400, `파일이 너무 커요(${Math.round(max / 1024 / 1024)}MB까지).`);
+  return size;
+}
+
+const TRANSCRIBE_MODEL = process.env.TRANSCRIBE_MODEL || process.env.WEEKLY_REPORT_MODEL || "gemini-3.8-flash";
+const AUDIO_MIME = /^audio\/(mp4|x-m4a|aac|webm|ogg|mpeg|wav)$/;
+
+/** 음성 → 글(Gemini). 받아 적은 글만 돌려준다. */
+async function transcribe(audio: string, mime: string) {
+  const key = process.env.GEMINI_API_KEY;
+  if (!key) throw new HttpError(503, "음성 입력이 설정되지 않았어요(GEMINI_API_KEY).");
+  const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(TRANSCRIBE_MODEL)}:generateContent`, {
+    method: "POST",
+    headers: { "x-goog-api-key": key, "content-type": "application/json" },
+    body: JSON.stringify({
+      contents: [{ role: "user", parts: [
+        { text: "이 음성을 말한 그대로 받아 적어라. 한국어 위주이고 영어 용어는 영어로 둔다. 받아 적은 글만 출력하고, 말이 없으면 빈 글을 출력한다." },
+        { inline_data: { mime_type: mime, data: audio } },
+      ] }],
+      generationConfig: { temperature: 0, maxOutputTokens: 2048 },
+    }),
+    signal: AbortSignal.timeout(60_000),
+  });
+  if (!res.ok) throw new HttpError(502, `받아 적지 못했어요 (${res.status}).`);
+  const data = (await res.json()) as { candidates?: { content?: { parts?: { text?: string }[] } }[] };
+  return (data.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "").trim();
 }
 
 export const jkosRoutes: Route[] = [
@@ -65,10 +99,10 @@ export const jkosRoutes: Route[] = [
       await pullMeetingNotes().catch(() => {}); await pullCommits().catch(() => {});
       const commands = await db
         .prepare(
-          "UPDATE jkos_commands SET status='running', updated_at=? WHERE id IN (SELECT id FROM jkos_commands WHERE status='queued' ORDER BY created_at LIMIT 3) RETURNING id,text,created_at",
+          "UPDATE jkos_commands SET status='running', updated_at=? WHERE id IN (SELECT id FROM jkos_commands WHERE status='queued' ORDER BY created_at LIMIT 3) RETURNING id,text,created_at,files",
         )
-        .all(now());
-      return json({ commands });
+        .all(now()) as { files?: unknown }[];
+      return json({ commands: commands.map((c) => ({ ...c, files: parseFiles(c.files) })) });
     },
   },
   {
@@ -160,7 +194,8 @@ export const jkosRoutes: Route[] = [
     method: "GET",
     path: "jkos/chat",
     async handler() {
-      const commands = await db.prepare("SELECT id,text,status,result,created_at,updated_at FROM jkos_commands ORDER BY created_at DESC LIMIT 50").all();
+      const rows = (await db.prepare("SELECT id,text,status,result,created_at,updated_at,files FROM jkos_commands ORDER BY created_at DESC LIMIT 50").all()) as { files?: unknown }[];
+      const commands = rows.map((c) => ({ ...c, files: parseFiles(c.files) }));
       // 마이그레이션 전이라 feed 테이블이 없어도 대화는 보이게 한다.
       const feed = await db.prepare("SELECT id,text,created_at FROM jkos_feed ORDER BY created_at DESC LIMIT 50").all().catch(() => []);
       const approvals = await db
@@ -174,8 +209,63 @@ export const jkosRoutes: Route[] = [
     path: "jkos/chat",
     async handler({ body }) {
       const text = typeof body.text === "string" ? body.text.trim() : "";
-      if (!text || text.length > 4000) throw new HttpError(400, "1~4,000자로 입력하세요.");
-      return json({ id: await enqueueCommand(text) });
+      const ids = Array.isArray(body.files) ? body.files.filter((f): f is string => typeof f === "string" && FILE_ID.test(f)) : [];
+      if (ids.length > MAX_FILES) throw new HttpError(400, `첨부는 ${MAX_FILES}개까지예요.`);
+      if ((!text && !ids.length) || text.length > 4000) throw new HttpError(400, "1~4,000자로 입력하세요.");
+      const files: JkFile[] = [];
+      for (const id of new Set(ids)) {
+        const f = (await db.prepare("SELECT id,name,mime FROM jkos_files WHERE id=?").get(id)) as JkFile | undefined;
+        if (!f) throw new HttpError(400, "첨부가 만료됐어요. 다시 올려 주세요.");
+        files.push(f);
+      }
+      return json({ id: await enqueueCommand(text, files) });
+    },
+  },
+  {
+    // 첨부 올리기(J.K 탭). 한 번에 한 파일, base64.
+    method: "POST",
+    path: "jkos/files",
+    async handler({ body }) {
+      const mime = typeof body.mime === "string" ? body.mime : "";
+      if (!FILE_MIMES.includes(mime)) throw new HttpError(400, "사진·PDF·글 파일만 올릴 수 있어요.");
+      const data = typeof body.data === "string" ? body.data : "";
+      const size = base64Size(data, MAX_FILE_BYTES);
+      const id = crypto.randomUUID().replaceAll("-", "");
+      const name = cleanName(typeof body.name === "string" ? body.name : "");
+      await db.prepare("INSERT INTO jkos_files(id,name,mime,size,data,created_at) VALUES(?,?,?,?,?,?)").run(id, name, mime, size, data, now());
+      return json({ id, name, mime, size });
+    },
+  },
+  {
+    // 첨부 내려받기: J.K 탭 미리보기와 맥(기기 토큰). 실행되지 않게 sandbox.
+    method: "GET",
+    path: "jkos/files/:id",
+    async handler({ params }) {
+      if (!FILE_ID.test(params.id)) throw new HttpError(404, "없는 파일이에요.");
+      const f = (await db.prepare("SELECT name,mime,data FROM jkos_files WHERE id=?").get(params.id)) as { name: string; mime: string; data: string } | undefined;
+      if (!f) throw new HttpError(404, "없거나 만료된 파일이에요.");
+      return new Response(Buffer.from(f.data, "base64"), {
+        headers: {
+          "content-type": f.mime,
+          "content-disposition": `inline; filename*=UTF-8''${encodeURIComponent(f.name)}`,
+          // 로그아웃·기기 해제 뒤에 브라우저 캐시로 열리지 않게.
+          "cache-control": "private, no-store",
+          "x-content-type-options": "nosniff",
+          "content-security-policy": "sandbox; default-src 'none'; img-src 'self'; style-src 'unsafe-inline'",
+        },
+      });
+    },
+  },
+  {
+    // 음성 입력: 녹음을 받아 적어 입력칸에 넣는다(보내기는 사용자가).
+    method: "POST",
+    path: "jkos/transcribe",
+    async handler({ body }) {
+      const mime = typeof body.mime === "string" ? body.mime.split(";")[0].trim() : "";
+      if (!AUDIO_MIME.test(mime)) throw new HttpError(400, "지원하지 않는 녹음 형식이에요.");
+      const audio = typeof body.audio === "string" ? body.audio : "";
+      base64Size(audio, MAX_FILE_BYTES);
+      return json({ text: await transcribe(audio, mime) });
     },
   },
   {
@@ -275,11 +365,17 @@ async function codeJobs(): Promise<CodeJob[]> {
   }
 }
 
-export async function enqueueCommand(text: string) {
+export async function enqueueCommand(text: string, files: JkFile[] = []) {
   const id = crypto.randomUUID().replaceAll("-", "");
-  await db.prepare("INSERT INTO jkos_commands(id,text,status,created_at,updated_at) VALUES(?,?,'queued',?,?)").run(
-    id, text.slice(0, 4000), now(), now(),
-  );
+  // 첨부가 없으면 files 컬럼을 건드리지 않아 마이그레이션 전에도 텍스트 명령은 들어간다.
+  if (files.length)
+    await db.prepare("INSERT INTO jkos_commands(id,text,status,created_at,updated_at,files) VALUES(?,?,'queued',?,?,?)").run(
+      id, text.slice(0, 4000), now(), now(), JSON.stringify(files),
+    );
+  else
+    await db.prepare("INSERT INTO jkos_commands(id,text,status,created_at,updated_at) VALUES(?,?,'queued',?,?)").run(
+      id, text.slice(0, 4000), now(), now(),
+    );
   return id;
 }
 
